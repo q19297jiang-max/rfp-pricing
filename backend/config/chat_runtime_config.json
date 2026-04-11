@@ -1,0 +1,13 @@
+{
+  "CHAT_MODE": "local",
+  "CHAT_LOCAL_SKILL": "",
+  "CHAT_LOCAL_SKILLS": "rfp:app.local_skills.rfp_assistant_skill,catalog:app.local_skills.catalog_skill,skills:app.local_skills.skills_hub_skill,echo:app.local_skills.echo_skill",
+  "CHAT_LOCAL_SKILL_POLICY": "ai_required",
+  "CHAT_FORCED_SKILL_POLICY": "ai_required",
+  "CHAT_AGENT_ENGINE": "llm",
+  "CHAT_AGENT_LLM_PROVIDER": "ollama",
+  "CHAT_AGENT_LLM_TEMPERATURE": 0.2,
+  "CHAT_AGENT_LLM_MAX_TOKENS": 1200,
+  "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+  "OLLAMA_MODEL": "qwen3.5:9b"
+}
