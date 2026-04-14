@@ -45,9 +45,12 @@ export default function EditUserModal({ user, onClose, onSubmit, loading, error 
 
   const roleDescriptions: Record<User['role'], string> = {
     admin: 'Full system access, user management, catalog administration',
-    sales: 'Create projects, manage quotations, view pricing',
+    bank_admin: 'Full bank workflow access: estimation, baseline approval (all stages), RFP publish — ideal for demos',
+    bank_user: 'Create projects, run AI estimation, submit baselines for approval',
+    bank_executive: 'Executive sign-off on baselines, access financial dashboards',
+    sales: 'Vendor side: receive RFP invitations, manage quotations, submit bids',
     finance: 'Access P&L dashboards, financial reports, margin analysis',
-    architect: 'Technical design, solution configuration, cost estimation',
+    architect: 'Technical review: approve baseline technical stage, solution configuration',
   };
 
   return (
@@ -117,10 +120,13 @@ export default function EditUserModal({ user, onClose, onSubmit, loading, error 
                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
                 disabled={loading}
               >
-                <option value="sales">Sales</option>
+                <option value="bank_admin">Bank Admin (Demo)</option>
+                <option value="bank_user">Bank User</option>
+                <option value="bank_executive">Bank Executive</option>
+                <option value="sales">Sales (Vendor)</option>
                 <option value="architect">Architect</option>
                 <option value="finance">Finance</option>
-                <option value="admin">Admin</option>
+                <option value="admin">System Admin</option>
               </select>
               <p className="mt-1 text-sm text-gray-500">{roleDescriptions[formData.role as User['role']]}</p>
             </div>

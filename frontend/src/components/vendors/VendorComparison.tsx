@@ -118,7 +118,7 @@ export default function VendorComparison({ onCancel }: VendorComparisonProps) {
         vendor_id: quotation.created_by,
         justification: selectionJustification.trim(),
       });
-      navigate(`/projects/${id}`);
+      navigate(`/bank/projects/${id}`);
     } catch (err: any) {
       setError(err.message || 'Failed to select vendor');
     } finally {
@@ -256,7 +256,7 @@ export default function VendorComparison({ onCancel }: VendorComparisonProps) {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-4">
               <button
-                onClick={() => onCancel ? onCancel() : navigate(`/projects/${id}`)}
+                onClick={() => onCancel ? onCancel() : navigate(`/bank/projects/${id}`)}
                 className="p-2 hover:bg-gray-100 rounded-lg"
               >
                 <ArrowLeft className="h-5 w-5 text-gray-600" />
@@ -572,7 +572,7 @@ export default function VendorComparison({ onCancel }: VendorComparisonProps) {
                             <MessageSquare className="h-4 w-4 text-gray-600" />
                           </button>
                           <button
-                            onClick={() => navigate(`/projects/${q.project_id}?tab=quotations&quotation=${q.id}`)}
+                            onClick={() => navigate(`/bank/projects/${id}?tab=quotations&quotation=${q.id}`)}
                             className="p-2 hover:bg-gray-100 rounded-lg"
                             title="View Details"
                           >

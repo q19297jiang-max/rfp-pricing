@@ -39,6 +39,8 @@ class PredictionRequest(BaseModel):
     volume_metrics: Dict[str, Any] = Field(default_factory=dict, description="Volume metrics (cards, countries, etc.)")
     features: List[str] = Field(default_factory=list, description="List of required features")
     customizations: List[Dict[str, Any]] = Field(default_factory=list, description="Customization requirements")
+    primary_objective: str = Field(default="not specified", description="Primary objective (e.g. new_market, replace_legacy)")
+    target_timeline: str = Field(default="not specified", description="Target launch date or timeline")
 
 
 class ExtractionResponse(BaseModel):
@@ -85,7 +87,7 @@ async def ai_health_check():
         status="healthy" if healthy else "unhealthy",
         llm_service_reachable=healthy,
         available_models=models,
-        current_model="omlx",
+        current_model=llm_client.model,
     )
 
 
@@ -112,6 +114,8 @@ async def predict_project_size(
             volume_metrics=request.volume_metrics,
             features=request.features,
             customizations=request.customizations,
+            primary_objective=request.primary_objective,
+            target_timeline=request.target_timeline,
         )
 
         logger.info(f"Prediction generated for user {user_id}, project type: {request.project_type}")

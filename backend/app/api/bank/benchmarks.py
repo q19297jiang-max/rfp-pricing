@@ -9,8 +9,9 @@ from ...core.database import get_db
 from ...core.auth import get_current_user
 from ...models import Project, Quotation, ProjectBaseline, User
 from ...models.bank_side import ProjectBenchmark
+from .deps import require_bank_role
 
-router = APIRouter(prefix="/bank/benchmarks", tags=["bank-benchmarks"])
+router = APIRouter(prefix="/bank/benchmarks", tags=["bank-benchmarks"], dependencies=[Depends(require_bank_role)])
 
 
 # ============================================

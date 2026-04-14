@@ -20,6 +20,8 @@ export function useAI() {
       // Transform data to match API expectations
       const apiRequest = {
         project_type: requestData?.projectType || 'credit_card',
+        primary_objective: requestData?.primaryObjective || 'not specified',
+        target_timeline: requestData?.targetTimeline || 'not specified',
         volume_metrics: {
           cards: requestData?.volumeMetrics?.cards ? parseInt(requestData.volumeMetrics.cards) : undefined,
           countries: requestData?.volumeMetrics?.countries ? parseInt(requestData.volumeMetrics.countries) : undefined,
@@ -35,34 +37,40 @@ export function useAI() {
       const result = await aiService.predictProjectSize(apiRequest);
 
       // Transform result to match wizard expectations
+      const expectedWeeks = result.duration_weeks;
+      // Derive expected team from effort_hours and duration — matches backend calculation
+      const expectedTeam = Math.max(5, Math.round(result.effort_hours / (expectedWeeks * 40)));
+
       const transformedResult = {
         total_cost: {
-          low: result.estimated_cost * 0.85,
+          low: Math.round(result.estimated_cost * 0.85),
           expected: result.estimated_cost,
-          high: result.estimated_cost * 1.15,
+          high: Math.round(result.estimated_cost * 1.20),
           currency: 'USD',
         },
         breakdown: Object.entries(result.breakdown || {}).map(([key, value]) => ({
-          category: key.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
+          category: key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
           amount: typeof value === 'number' ? value : 0,
           percentage: Math.round((typeof value === 'number' ? value : 0) / result.estimated_cost * 100),
         })),
         timeline: {
-          min_weeks: Math.max(4, Math.round(result.duration_weeks * 0.85)),
-          expected_weeks: result.duration_weeks,
-          max_weeks: Math.round(result.duration_weeks * 1.2),
+          min_weeks: Math.max(8, Math.round(expectedWeeks * 0.85)),
+          expected_weeks: expectedWeeks,
+          max_weeks: Math.round(expectedWeeks * 1.25),
         },
         team_size: {
-          min: Math.max(5, Math.round(result.effort_hours / (result.duration_weeks * 40) * 0.8)),
-          expected: Math.max(8, Math.round(result.effort_hours / (result.duration_weeks * 40))),
-          max: Math.round(result.effort_hours / (result.duration_weeks * 40) * 1.3),
+          min: Math.max(3, Math.round(expectedTeam * 0.75)),
+          expected: expectedTeam,
+          max: Math.round(expectedTeam * 1.35),
         },
         risk_factors: {
           level: result.confidence_level === 'high' ? 'low' : result.confidence_level === 'low' ? 'high' : 'medium',
           factors: result.key_risk_factors || [],
         },
         confidence: result.confidence_level === 'high' ? 85 : result.confidence_level === 'low' ? 60 : 75,
-        methodology: `Based on ${result.assumptions?.length || 0} similar projects`,
+        methodology: result.assumptions?.length
+          ? `Based on ${result.assumptions.length} key assumptions`
+          : 'Rule-based industry benchmark estimate',
       };
 
       setPrediction(transformedResult);

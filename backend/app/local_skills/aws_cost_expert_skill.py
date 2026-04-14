@@ -1,10 +1,23 @@
-"""AWS cost optimization local skill adapter."""
+"""AWS cost expert local skill — estimation and optimization guidance.
+
+Routes cost estimation questions to the LLM proxy for accurate, up-to-date
+pricing, with a rule-based fallback for common EC2/RDS scenarios.
+"""
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional
+from urllib import request as urllib_request
 
+
+SKILL_DESCRIPTION = (
+    "AWS cost estimation and optimization: estimates EC2, RDS, Lambda, S3, and "
+    "other AWS service costs; provides savings recommendations and right-sizing advice."
+)
+
+SKILL_ALIASES = ["aws-cost-expert", "aws-cost", "aws"]
 
 TOPIC_HINTS = {
     "ec2": ["ec2", "instance", "compute", "server", "graviton", "ri", "reserved"],
@@ -14,7 +27,8 @@ TOPIC_HINTS = {
     "network": ["egress", "nat", "transfer", "cloudfront", "cdn"],
 }
 
-EC2_HOURLY_USD = {
+# Fallback rates used only when LLM is unavailable
+EC2_HOURLY_USD: Dict[str, float] = {
     "t3.micro": 0.0104,
     "t3.small": 0.0208,
     "t3.medium": 0.0416,
@@ -24,15 +38,15 @@ EC2_HOURLY_USD = {
     "r5.large": 0.1260,
 }
 
-RDS_HOURLY_USD = {
-    "mysql": 0.0680,      # approx db.t3.medium us-east-1
-    "postgres": 0.0680,   # approx db.t3.medium us-east-1
+RDS_HOURLY_USD: Dict[str, float] = {
+    "mysql": 0.0680,
+    "postgres": 0.0680,
 }
 
 
 def _is_estimation_request(message: str) -> bool:
     lowered = (message or "").lower()
-    markers = ["estimate", "estimation", "cost", "price", "how much", "quote"]
+    markers = ["estimate", "estimation", "cost", "price", "how much", "quote", "budget", "spend"]
     return any(marker in lowered for marker in markers)
 
 
@@ -41,7 +55,6 @@ def _extract_ec2_count(message: str) -> int:
     specific = re.search(r"(\d+)\s*[*x×]?\s*(?:ec2|instance|instances|vm|vms)", lowered)
     if specific:
         return max(1, int(specific.group(1)))
-
     generic = re.search(r"\b(\d+)\b", lowered)
     if generic:
         return max(1, int(generic.group(1)))
@@ -66,8 +79,6 @@ def _extract_rds_count(message: str) -> int:
 
 def _extract_rds_engine(message: str) -> str:
     lowered = (message or "").lower()
-    if "mysql" in lowered:
-        return "mysql"
     if "postgres" in lowered or "postgresql" in lowered:
         return "postgres"
     return "mysql"
@@ -77,59 +88,40 @@ def _format_usd(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def _ec2_estimation_response(message: str) -> str:
-    count = _extract_ec2_count(message)
-    instance_type = _extract_instance_type(message)
-    hourly = EC2_HOURLY_USD[instance_type]
-    monthly_hours = 730
-
-    on_demand_monthly = count * hourly * monthly_hours
-    reserved_1y_monthly = on_demand_monthly * 0.62
-    spot_monthly = on_demand_monthly * 0.35
-
-    return (
-        "[aws-cost-expert] EC2 cost estimation (rough)\n"
-        f"- Input: {count} x {instance_type} (assumed us-east-1, 24x7 runtime)\n"
-        f"- On-Demand: {_format_usd(on_demand_monthly)}/month\n"
-        f"- 1yr Savings Plan / RI (~38% off): {_format_usd(reserved_1y_monthly)}/month\n"
-        f"- Spot (~65% off, interruptible): {_format_usd(spot_monthly)}/month\n"
-        "- Excludes: EBS, data transfer, load balancer, support, taxes\n"
-        "- Refine with: region, exact instance type, uptime profile, storage size"
-    )
-
-
-def _multi_service_estimation_response(message: str) -> str:
+def _rule_based_estimation(message: str) -> str:
+    """Fallback estimation using hardcoded rates when LLM is unavailable."""
     lowered = (message or "").lower()
     monthly_hours = 730
 
-    ec2_count = _extract_ec2_count(lowered) if "ec2" in lowered or "instance" in lowered or "vm" in lowered else 0
+    ec2_count = _extract_ec2_count(lowered) if any(k in lowered for k in ("ec2", "instance", "vm", "server", "compute")) else 0
     ec2_type = _extract_instance_type(lowered)
     ec2_hourly = EC2_HOURLY_USD[ec2_type]
-    ec2_on_demand = ec2_count * ec2_hourly * monthly_hours
+    ec2_cost = ec2_count * ec2_hourly * monthly_hours
 
     rds_count = _extract_rds_count(lowered)
     rds_engine = _extract_rds_engine(lowered)
     rds_hourly = RDS_HOURLY_USD[rds_engine]
-    rds_on_demand = rds_count * rds_hourly * monthly_hours
+    rds_cost = rds_count * rds_hourly * monthly_hours
 
-    total_on_demand = ec2_on_demand + rds_on_demand
-    total_commit_1y = total_on_demand * 0.62
+    total = ec2_cost + rds_cost
+    total_commit = total * 0.62
 
-    lines: List[str] = ["[aws-cost-expert] AWS cost estimation (rough)"]
+    lines: List[str] = ["[aws-cost-expert] AWS cost estimation (rule-based fallback — rates may be outdated)"]
     if ec2_count > 0:
-        lines.append(f"- EC2: {ec2_count} x {ec2_type} → {_format_usd(ec2_on_demand)}/month")
+        lines.append(f"- EC2: {ec2_count} x {ec2_type} → {_format_usd(ec2_cost)}/month")
     if rds_count > 0:
-        lines.append(f"- RDS ({rds_engine}): {rds_count} x db.t3.medium-equivalent → {_format_usd(rds_on_demand)}/month")
+        lines.append(f"- RDS ({rds_engine}): {rds_count} x db.t3.medium-equivalent → {_format_usd(rds_cost)}/month")
+    if total > 0:
+        lines.append(f"- Total On-Demand: {_format_usd(total)}/month")
+        lines.append(f"- Approx 1yr commitment blend (~38% off): {_format_usd(total_commit)}/month")
+    else:
+        lines.append("- No compute/database quantities detected — please specify service, count, and region.")
 
-    lines.extend(
-        [
-            f"- Total On-Demand: {_format_usd(total_on_demand)}/month",
-            f"- Approx 1yr commitment blend (~38% off): {_format_usd(total_commit_1y)}/month",
-            "- Assumptions: us-east-1, 24x7 runtime, instance-only pricing",
-            "- Excludes: storage (EBS/RDS GB-month), IOPS, backup, data transfer, support, taxes",
-        ]
-    )
-
+    lines.extend([
+        "- Assumptions: us-east-1, 24x7 runtime",
+        "- Excludes: storage, IOPS, data transfer, support, taxes",
+        "- Note: use /skill aws-cost-expert with specific details for a more accurate estimate",
+    ])
     return "\n".join(lines)
 
 
@@ -139,7 +131,6 @@ def _detect_topics(message: str) -> List[str]:
     for topic, hints in TOPIC_HINTS.items():
         if any(hint in lowered for hint in hints):
             topics.append(topic)
-
     if not topics:
         return ["ec2", "lambda", "storage", "database", "network"]
     return topics
@@ -177,27 +168,87 @@ def _topic_actions(topic: str) -> List[str]:
     ]
 
 
+def _invoke_llm(message: str) -> Optional[str]:
+    """Call the OpenAI-compatible proxy for a live LLM estimation."""
+    try:
+        # Import settings lazily to avoid circular imports
+        from app.core.config import settings
+        from app.core.chat_runtime_config import get_chat_runtime_settings
+
+        runtime = get_chat_runtime_settings()
+        base_url = str(runtime.get("OLLAMA_BASE_URL", settings.OLLAMA_BASE_URL)).rstrip("/")
+        model_name = str(runtime.get("OLLAMA_MODEL", settings.OLLAMA_MODEL))
+        temperature = float(runtime.get("CHAT_AGENT_LLM_TEMPERATURE", settings.CHAT_AGENT_LLM_TEMPERATURE))
+        max_tokens = int(runtime.get("CHAT_AGENT_LLM_MAX_TOKENS", settings.CHAT_AGENT_LLM_MAX_TOKENS))
+
+        endpoint = f"{base_url}/v1/chat/completions"
+        prompt = (
+            "You are an AWS cost expert with up-to-date knowledge of AWS pricing.\n"
+            "Provide a structured cost estimation for the user's request.\n"
+            "Rules:\n"
+            "1) Give specific dollar ranges based on current AWS pricing (include the region assumption).\n"
+            "2) Break down by service (EC2, RDS, S3, data transfer, etc.).\n"
+            "3) Provide On-Demand vs Reserved/Savings Plan comparison.\n"
+            "4) List all assumptions clearly.\n"
+            "5) Mention what additional info would improve the estimate.\n"
+            "6) Keep answer concise and structured.\n"
+            f"User request: {message}"
+        )
+
+        payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        req = urllib_request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib_request.urlopen(req, timeout=120) as resp:
+            body = resp.read().decode("utf-8")
+
+        parsed = json.loads(body)
+        choices = parsed.get("choices") if isinstance(parsed, dict) else None
+        if choices and isinstance(choices, list):
+            content = (choices[0].get("message") or {}).get("content") or ""
+            text = str(content).strip()
+            if text:
+                return text
+        return None
+    except Exception:
+        return None
+
+
 async def chat(project_id: int, user_id: int, message: str, db: Optional[Any] = None) -> Dict[str, Any]:
     lowered = (message or "").lower()
 
     if _is_estimation_request(lowered):
-        topics = _detect_topics(lowered)
-        if "ec2" in topics or "database" in topics:
+        # Try LLM-powered estimation first
+        llm_response = _invoke_llm(message)
+        if llm_response:
             return {
-                "response": _multi_service_estimation_response(lowered),
+                "response": f"[aws-cost-expert]\n\n{llm_response}",
                 "project_id": project_id,
                 "user_id": user_id,
+                "confidence": "medium",
+                "estimation_source": "llm",
             }
 
+        # Fallback to rule-based estimation
         return {
-            "response": (
-                "[aws-cost-expert] I can estimate AWS costs, but I need workload specifics. "
-                "Please provide service, quantity, region, and usage profile (e.g. 'estimate 2 x t3.medium EC2 in us-east-1 24x7')."
-            ),
+            "response": _rule_based_estimation(lowered),
             "project_id": project_id,
             "user_id": user_id,
+            "confidence": "low",
+            "estimation_source": "rule_based_fallback",
         }
 
+    # Non-estimation: cost optimization playbook
     topics = _detect_topics(message or "")
 
     lines: List[str] = ["[aws-cost-expert] Cost optimization playbook"]
@@ -207,12 +258,10 @@ async def chat(project_id: int, user_id: int, message: str, db: Optional[Any] = 
         for action in actions:
             lines.append(f"  • {action}")
 
-    lines.extend(
-        [
-            "- Metrics needed for quantified savings: current monthly cost by service, utilization %, and commitment coverage",
-            "- Next command: ask 'build a 30-day aws cost optimization plan for <service/workload>'",
-        ]
-    )
+    lines.extend([
+        "- Metrics needed for quantified savings: current monthly cost by service, utilization %, and commitment coverage",
+        "- Next command: ask 'estimate cost for <service/workload>' for a pricing breakdown",
+    ])
 
     return {
         "response": "\n".join(lines),

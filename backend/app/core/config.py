@@ -99,11 +99,11 @@ class Settings(BaseSettings):
     CHAT_LOCAL_SKILL_POLICY: str = "ai_preferred"  # "ai_required", "ai_preferred", or "skill_only"
     CHAT_FORCED_SKILL_POLICY: str = "ai_preferred"  # policy for explicit /skill <alias> invocations
     CHAT_AGENT_ENGINE: str = "llm"  # "deterministic" or "llm"
-    CHAT_AGENT_LLM_PROVIDER: str = "ollama"  # supports "bedrock" and "ollama"
+    CHAT_AGENT_LLM_PROVIDER: str = "openai"  # "bedrock", "ollama", or "openai"
     CHAT_AGENT_LLM_TEMPERATURE: float = 0.3
     CHAT_AGENT_LLM_MAX_TOKENS: int = 1024
-    OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
-    OLLAMA_MODEL: str = "qwen3.5:9b"
+    OLLAMA_BASE_URL: str = "http://localhost:4141"
+    OLLAMA_MODEL: str = "gpt-4o"
     CHAT_RUNTIME_CONFIG_FILE: Optional[str] = None  # Optional JSON file for hot-reloadable chat/LLM config
 
     # Email / notification service

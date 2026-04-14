@@ -12,7 +12,7 @@ RESOURCE_SIZING_SETTING_KEY = "resource_sizing_assumptions"
 
 DEFAULT_RESOURCE_SIZING_ASSUMPTIONS: dict[str, Decimal] = {
     "otc_per_card_factor": Decimal("1"),
-    "mrc_per_transaction_factor": Decimal("1"),
+    "mrc_per_transaction_factor": Decimal("0.5"),
 }
 
 

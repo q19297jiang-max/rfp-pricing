@@ -180,6 +180,7 @@ class Role:
     BANK_EXECUTIVE = "bank_executive"
     FINANCE = "finance"
     ARCHITECT = "architect"
+    BANK_ADMIN = "bank_admin"  # Full-workflow demo role
 
 
 def require_role(*allowed_roles: str):
@@ -227,6 +228,7 @@ ROLE_PERMISSIONS = {
     Role.BANK_EXECUTIVE: [Permission.READ, Permission.APPROVE, Permission.EXPORT],
     Role.FINANCE: [Permission.READ, Permission.APPROVE, Permission.EXPORT],
     Role.ARCHITECT: [Permission.READ, Permission.WRITE, Permission.EXPORT],
+    Role.BANK_ADMIN: [Permission.READ, Permission.WRITE, Permission.APPROVE, Permission.EXPORT, Permission.DELETE],
 }
 
 

@@ -28,6 +28,12 @@ export default function UsersPage() {
     switch (role) {
       case 'admin':
         return 'bg-red-100 text-red-700';
+      case 'bank_admin':
+        return 'bg-orange-100 text-orange-700';
+      case 'bank_user':
+        return 'bg-sky-100 text-sky-700';
+      case 'bank_executive':
+        return 'bg-indigo-100 text-indigo-700';
       case 'sales':
         return 'bg-blue-100 text-blue-700';
       case 'finance':
@@ -140,7 +146,10 @@ export default function UsersPage() {
           className="px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
         >
           <option value="all">All Roles</option>
-          <option value="admin">Admin</option>
+          <option value="bank_admin">Bank Admin</option>
+          <option value="bank_user">Bank User</option>
+          <option value="bank_executive">Bank Executive</option>
+          <option value="admin">System Admin</option>
           <option value="sales">Sales</option>
           <option value="finance">Finance</option>
           <option value="architect">Architect</option>

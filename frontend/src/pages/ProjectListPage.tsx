@@ -1,11 +1,22 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { projectsService } from '../services/projects.service';
+import { vendorService } from '../services/vendor.service';
 import type { Project, ProjectCreate } from '../types';
+import { getProjectStageNumber } from './BankDashboardPage';
+
+const STAGE_LABELS: Record<string, string> = {
+  '1': 'Initiate', '2': 'Define Scope', '3': 'Cost Estimation',
+  '4': 'RFP Review', '5': 'Publish & Send', '6': 'Evaluate & Select',
+};
 
 export default function ProjectListPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
+  // Resolve which portal we're in by checking the current URL prefix
+  const isVendorPortal = location.pathname.startsWith('/vendor');
+  const projectBase = isVendorPortal ? '/vendor/projects' : '/bank/projects';
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -13,6 +24,8 @@ export default function ProjectListPage() {
   const [filterStatus, setFilterStatus] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  // Stage filter driven by ?stage= param from dashboard pipeline bar
+  const [stageFilter, setStageFilter] = useState<string>(() => searchParams.get('stage') ?? '');
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [newProject, setNewProject] = useState<ProjectCreate>({
@@ -21,53 +34,37 @@ export default function ProjectListPage() {
     region: 'Singapore',
     opportunity_type: 'RFP',
     rfp_pricing_model: 'managed_service',
-    card_volume_forecast_5y: 0,
-    card_volume_forecast_10y: 0,
-    transaction_volume_forecast_5y: 0,
-    transaction_volume_forecast_10y: 0,
     status: 'draft',
   });
-
-  const formatIntegerInput = (value: number | null | undefined) => {
-    const numeric = Number(value ?? 0);
-    const rounded = Number.isFinite(numeric) ? Math.round(numeric) : 0;
-    return rounded.toLocaleString('en-US');
-  };
-
-  const parseIntegerInput = (value: string) => {
-    const normalized = value.replace(/,/g, '').trim();
-    if (!normalized) return 0;
-    const numeric = Number(normalized);
-    if (!Number.isFinite(numeric)) return 0;
-    return Math.max(0, Math.round(numeric));
-  };
 
   useEffect(() => {
     const loadProjects = async () => {
       try {
         setLoading(true);
-        
-        // Determine if we should fetch archived projects:
-        // - "All Status" without checkbox = active projects only (draft, under_review, submitted, won, lost)
-        // - "All Status" with checkbox = all projects including archived
-        // - "Archived" dropdown = only archived projects
-        // - Other status dropdown = only that status
-        let showArchivedParam = false;
-        let statusParam = undefined;
-        
-        if (filterStatus === 'archived') {
-          // Fetch all projects so we can filter for archived
-          showArchivedParam = true;
-        } else if (filterStatus === '') {
-          // "All Status" - include archived only if checkbox is ticked
-          showArchivedParam = showArchived;
+
+        let data: Project[];
+
+        if (isVendorPortal) {
+          // Vendor portal: fetch only THIS vendor's accepted-invitation project copies
+          // from the dedicated /vendor/projects endpoint (side="vendor", vendor_user_id scoped)
+          data = await vendorService.getProjects();
         } else {
-          // Specific status - include archived if checkbox is ticked
-          showArchivedParam = showArchived;
-          statusParam = filterStatus;
+          // Bank portal: standard project list with status/archive filters
+          let showArchivedParam = false;
+          let statusParam = undefined;
+
+          if (filterStatus === 'archived') {
+            showArchivedParam = true;
+          } else if (filterStatus === '') {
+            showArchivedParam = showArchived;
+          } else {
+            showArchivedParam = showArchived;
+            statusParam = filterStatus;
+          }
+
+          data = await projectsService.getProjects(statusParam, undefined, showArchivedParam);
         }
-        
-        const data = await projectsService.getProjects(statusParam, undefined, showArchivedParam);
+
         setProjects(data);
         setError(null);
       } catch {
@@ -95,9 +92,11 @@ export default function ProjectListPage() {
     };
 
     loadProjects();
-  }, [filterStatus, showArchived]);
+  }, [filterStatus, showArchived, isVendorPortal]);
 
   useEffect(() => {
+    const stageFromParam = searchParams.get('stage') ?? '';
+    setStageFilter(stageFromParam);
     if (searchParams.get('action') === 'new-project') {
       setShowCreateModal(true);
     }
@@ -121,12 +120,10 @@ export default function ProjectListPage() {
         region: 'Singapore',
         opportunity_type: 'RFP',
         rfp_pricing_model: 'managed_service',
-        card_volume_forecast_5y: 0,
-        card_volume_forecast_10y: 0,
-        transaction_volume_forecast_5y: 0,
-        transaction_volume_forecast_10y: 0,
         status: 'draft',
       });
+      // Navigate directly to the new project so the user can begin the workflow
+      navigate(`${projectBase}/${created.id}`);
     } catch (err: any) {
       setCreateError(err?.response?.data?.detail || err?.message || 'Failed to create project. Please try again.');
     } finally {
@@ -180,20 +177,22 @@ export default function ProjectListPage() {
 
   const filteredProjects = (() => {
     let result = projects;
-    
+
     // Filter by status dropdown (for client-side filtering of archived)
     if (filterStatus === 'archived') {
-      // Show only archived projects
       result = result.filter((p) => p.status === 'archived');
     } else if (filterStatus) {
-      // Show specific status
       result = result.filter((p) => p.status === filterStatus);
     } else if (!showArchived) {
-      // "All Status" without checkbox - exclude archived
       result = result.filter((p) => p.status !== 'archived');
     }
-    // If filterStatus is '' and showArchived is true, show all projects
-    
+
+    // Filter by pipeline stage if coming from dashboard bar
+    if (stageFilter) {
+      const stageNum = parseInt(stageFilter, 10);
+      result = result.filter(p => getProjectStageNumber(p) === stageNum);
+    }
+
     return result;
   })();
 
@@ -208,18 +207,41 @@ export default function ProjectListPage() {
     <div className="p-8">
       <div className="mb-8 flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Projects</h1>
-          <p className="mt-1 text-gray-600">Manage your RFPs and service requests</p>
+          <h1 className="text-2xl font-bold text-gray-900">
+            {isVendorPortal ? 'My Bid Projects' : 'Projects'}
+          </h1>
+          <p className="mt-1 text-gray-600">
+            {isVendorPortal
+              ? 'Projects created from accepted RFP invitations'
+              : stageFilter
+                ? <>Showing stage: <span className="font-semibold text-primary-700">{STAGE_LABELS[stageFilter] ?? stageFilter}</span> — <button className="text-primary-600 hover:underline" onClick={() => setStageFilter('')}>Clear filter</button></>
+                : 'Manage your RFPs and service requests'
+            }
+          </p>
         </div>
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="px-4 py-2 bg-primary-600 text-white rounded-md hover:bg-primary-700 transition-colors flex items-center gap-2"
-        >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-          </svg>
-          New Project
-        </button>
+        {/* Vendors cannot create projects directly — they come from accepting invitations */}
+        {!isVendorPortal && (
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="px-4 py-2 bg-primary-600 text-white rounded-md hover:bg-primary-700 transition-colors flex items-center gap-2"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            </svg>
+            New Project
+          </button>
+        )}
+        {isVendorPortal && (
+          <button
+            onClick={() => navigate('/vendor/invitations')}
+            className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors flex items-center gap-2"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+            </svg>
+            View Invitations
+          </button>
+        )}
       </div>
 
       {error && (
@@ -234,33 +256,37 @@ export default function ProjectListPage() {
         </div>
       )}
 
-      {/* Filters */}
+      {/* Filters — bank portal only; vendor project list is already scoped by invitation acceptance */}
       <div className="mb-6 flex gap-4">
-        <select
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
-        >
-          <option value="">All Status</option>
-          <option value="draft">Draft</option>
-          <option value="under_review">Under Review</option>
-          <option value="submitted">Submitted</option>
-          <option value="won">Won</option>
-          <option value="lost">Lost</option>
-          <option value="archived">Archived</option>
-        </select>
-        <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={showArchived}
-            onChange={(e) => setShowArchived(e.target.checked)}
-            className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-          />
-          Show Archived
-        </label>
+        {!isVendorPortal && (
+          <>
+            <select
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+              className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
+            >
+              <option value="">All Status</option>
+              <option value="draft">Draft</option>
+              <option value="under_review">Under Review</option>
+              <option value="submitted">Submitted</option>
+              <option value="won">Won</option>
+              <option value="lost">Lost</option>
+              <option value="archived">Archived</option>
+            </select>
+            <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+                className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+              />
+              Show Archived
+            </label>
+          </>
+        )}
         <input
           type="text"
-          placeholder="Search by customer..."
+          placeholder="Search by name or customer..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -289,7 +315,12 @@ export default function ProjectListPage() {
             )}
             {!loading && searchedProjects.length === 0 && (
               <tr>
-                <td className="px-4 py-4 text-sm text-gray-500" colSpan={7}>No projects found.</td>
+                <td className="px-4 py-8 text-sm text-gray-500 text-center" colSpan={7}>
+                  {isVendorPortal
+                    ? <span>No bid projects yet. <button className="text-indigo-600 hover:underline font-medium" onClick={() => navigate('/vendor/invitations')}>Accept an invitation</button> to start bidding.</span>
+                    : 'No projects found.'
+                  }
+                </td>
               </tr>
             )}
             {!loading && searchedProjects.map((project) => (
@@ -301,7 +332,7 @@ export default function ProjectListPage() {
                 </td>
                 <td className="px-4 py-3">
                   <button
-                    onClick={() => navigate(`/projects/${project.id}`)}
+                    onClick={() => navigate(`${projectBase}/${project.id}`)}
                     className="text-sm text-primary-600 hover:text-primary-700 font-medium"
                   >
                     {project.name}
@@ -347,13 +378,13 @@ export default function ProjectListPage() {
                 </td>
                 <td className="px-4 py-3 text-right text-sm">
                   <button
-                    onClick={() => navigate(`/projects/${project.id}?tab=chat`)}
+                    onClick={() => navigate(`${projectBase}/${project.id}?tab=chat`)}
                     className="text-primary-600 hover:text-primary-700 mr-3"
                   >
                     Chat
                   </button>
                   <button
-                    onClick={() => navigate(`/projects/${project.id}`)}
+                    onClick={() => navigate(`${projectBase}/${project.id}`)}
                     className="text-primary-600 hover:text-primary-700 mr-3"
                   >
                     View
@@ -452,51 +483,9 @@ export default function ProjectListPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Card Volume Forecast (5Y)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatIntegerInput(newProject.card_volume_forecast_5y)}
-                    onChange={(e) => setNewProject((prev) => ({ ...prev, card_volume_forecast_5y: parseIntegerInput(e.target.value) }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Card Volume Forecast (10Y)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatIntegerInput(newProject.card_volume_forecast_10y)}
-                    onChange={(e) => setNewProject((prev) => ({ ...prev, card_volume_forecast_10y: parseIntegerInput(e.target.value) }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Transaction Forecast (5Y)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatIntegerInput(newProject.transaction_volume_forecast_5y)}
-                    onChange={(e) => setNewProject((prev) => ({ ...prev, transaction_volume_forecast_5y: parseIntegerInput(e.target.value) }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Transaction Forecast (10Y)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatIntegerInput(newProject.transaction_volume_forecast_10y)}
-                    onChange={(e) => setNewProject((prev) => ({ ...prev, transaction_volume_forecast_10y: parseIntegerInput(e.target.value) }))}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-              </div>
+              <p className="text-xs text-gray-500 pt-1">
+                Card and transaction volume forecasts can be entered in Step 2 of the cost estimation wizard after the project is created.
+              </p>
             </div>
 
             <div className="px-4 py-3 border-t border-gray-200 flex justify-end gap-2">

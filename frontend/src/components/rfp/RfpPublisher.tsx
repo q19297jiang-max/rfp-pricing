@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Save, Send, ArrowLeft, Plus, Trash2, AlertCircle,
-  FileText, Users, Calendar, DollarSign, CheckCircle2
+  FileText, Users, Calendar, DollarSign, CheckCircle2, XCircle, Upload
 } from 'lucide-react';
 import { rfpService } from '../../services/rfp.service';
 import { projectsService } from '../../services/projects.service';
@@ -32,6 +32,17 @@ interface PublishSettings {
   decision_date: string;
   budget_visibility: 'exact' | 'range' | 'hidden';
   selected_suppliers: number[];
+}
+
+interface UploadedDoc {
+  name: string;
+  size: number;
+  type: string;
+}
+
+/** Red asterisk indicator for required fields */
+function Req() {
+  return <span className="text-red-500 ml-1">*</span>;
 }
 
 const EVALUATION_CRITERIA_TEMPLATES = {
@@ -78,9 +89,10 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
   });
 
   // Documents and suppliers
-  const [documents, setDocuments] = useState<any[]>([]);
+  const [documents, setDocuments] = useState<UploadedDoc[]>([]);
   const [suppliers, setSuppliers] = useState<Array<{ id: number; name: string; email?: string }>>([]);
   const [suppliersLoading, setSuppliersLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -162,9 +174,24 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
   const handlePublish = async () => {
     if (!id) return;
 
-    // Validate
-    if (!draftData.title || !publishSettings.deadline || publishSettings.selected_suppliers.length === 0) {
-      setError('Please complete all required fields');
+    // Validate all required fields with specific messages
+    if (!draftData.title.trim()) {
+      setError('RFP Title is required. Please complete Step 1.');
+      setCurrentStep(1);
+      return;
+    }
+    if (!draftData.requirements_summary.trim()) {
+      setError('Requirements Summary is required. Please complete Step 1.');
+      setCurrentStep(1);
+      return;
+    }
+    if (publishSettings.selected_suppliers.length === 0) {
+      setError('At least one supplier must be selected. Please complete Step 2.');
+      setCurrentStep(2);
+      return;
+    }
+    if (!publishSettings.deadline) {
+      setError('Proposal Deadline is required. Please set it in Step 4.');
       return;
     }
 
@@ -192,7 +219,8 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
         if (onPublished) {
           onPublished(parseInt(id));
         } else {
-          navigate(`/projects/${id}`);
+          const prefix = window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank';
+          navigate(`${prefix}/projects/${id}`);
         }
       }, 2000);
 
@@ -222,6 +250,31 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
   const insertEvaluationTemplate = () => {
     const template = Object.values(EVALUATION_CRITERIA_TEMPLATES).join('\n\n');
     updateDraftField('evaluation_criteria', template);
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    const newDocs: UploadedDoc[] = files.map(f => ({ name: f.name, size: f.size, type: f.type }));
+    setDocuments(prev => [...prev, ...newDocs]);
+    // Reset input so the same file can be re-added if removed
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleFileDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files);
+    const newDocs: UploadedDoc[] = files.map(f => ({ name: f.name, size: f.size, type: f.type }));
+    setDocuments(prev => [...prev, ...newDocs]);
+  };
+
+  const removeDocument = (index: number) => {
+    setDocuments(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   if (loading) {
@@ -256,7 +309,7 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-4">
               <button
-                onClick={() => onCancel ? onCancel() : navigate(`/projects/${id}`)}
+                onClick={() => onCancel ? onCancel() : navigate(`${window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank'}/projects/${id}`)}
                 className="p-2 hover:bg-gray-100 rounded-lg"
               >
                 <ArrowLeft className="h-5 w-5 text-gray-600" />
@@ -364,30 +417,32 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
 
               <div>
                 <label htmlFor="rfp-title" className="block text-sm font-medium text-gray-700 mb-1">
-                  RFP Title *
+                  RFP Title <Req />
                 </label>
                 <input
                   id="rfp-title"
                   type="text"
                   value={draftData.title}
                   onChange={(e) => updateDraftField('title', e.target.value)}
-                  className="w-full max-w-2xl rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500"
+                  className={`w-full max-w-2xl rounded-md shadow-sm focus:border-primary-500 focus:ring-primary-500 ${!draftData.title.trim() ? 'border-red-300' : 'border-gray-300'}`}
                   placeholder="Enter a descriptive title for your RFP"
                 />
+                {!draftData.title.trim() && <p className="mt-1 text-xs text-red-500">Required</p>}
               </div>
 
               <div>
                 <label htmlFor="requirements-summary" className="block text-sm font-medium text-gray-700 mb-1">
-                  Requirements Summary *
+                  Requirements Summary <Req />
                 </label>
                 <textarea
                   id="requirements-summary"
                   value={draftData.requirements_summary}
                   onChange={(e) => updateDraftField('requirements_summary', e.target.value)}
                   rows={4}
-                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500"
+                  className={`w-full rounded-md shadow-sm focus:border-primary-500 focus:ring-primary-500 ${!draftData.requirements_summary.trim() ? 'border-red-300' : 'border-gray-300'}`}
                   placeholder="Provide a high-level overview of the project requirements..."
                 />
+                {!draftData.requirements_summary.trim() && <p className="mt-1 text-xs text-red-500">Required</p>}
               </div>
 
               <div>
@@ -405,13 +460,20 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
 
               <div className="flex justify-between">
                 <button
-                  onClick={() => onCancel ? onCancel() : navigate(`/projects/${id}`)}
+                  onClick={() => onCancel ? onCancel() : navigate(`${window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank'}/projects/${id}`)}
                   className="px-4 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={() => setCurrentStep(2)}
+                  onClick={() => {
+                    if (!draftData.title.trim() || !draftData.requirements_summary.trim()) {
+                      setError('Please fill in the RFP Title and Requirements Summary before proceeding.');
+                      return;
+                    }
+                    setError(null);
+                    setCurrentStep(2);
+                  }}
                   className="px-6 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
                 >
                   Next: Select Suppliers →
@@ -434,7 +496,7 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
 
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-3">
-                  Invite suppliers *
+                  Invite suppliers <Req />
                 </label>
                 {suppliersLoading ? (
                   <div className="flex items-center gap-2 text-sm text-gray-500 py-4">
@@ -618,34 +680,55 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
                 <div className="flex items-center justify-between mb-3">
                   <label className="block text-sm font-medium text-gray-700">
                     RFP Documents
+                    <span className="ml-2 text-xs text-gray-400 font-normal">(optional — PDF, DOCX, XLSX up to 10 MB each)</span>
                   </label>
                   <button
                     type="button"
+                    onClick={() => fileInputRef.current?.click()}
                     className="text-sm text-primary-600 hover:text-primary-700 flex items-center gap-1"
                   >
                     <Plus className="h-4 w-4" />
                     Add Document
                   </button>
                 </div>
-                <div className="border border-dashed border-gray-300 rounded-lg p-6 text-center">
-                  <FileText className="h-10 w-10 text-gray-400 mx-auto mb-2" />
-                  <p className="text-sm text-gray-500">
-                    Drag and drop documents here, or click to browse
-                  </p>
-                  <p className="text-xs text-gray-400 mt-1">
-                    PDF, DOCX, XLSX up to 10MB
-                  </p>
+                {/* Hidden file input */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.doc,.docx,.xls,.xlsx"
+                  className="hidden"
+                  onChange={handleFileChange}
+                />
+                {/* Drop zone */}
+                <div
+                  className="border border-dashed border-gray-300 rounded-lg p-6 text-center cursor-pointer hover:border-primary-400 hover:bg-primary-50 transition-colors"
+                  onClick={() => fileInputRef.current?.click()}
+                  onDrop={handleFileDrop}
+                  onDragOver={(e) => e.preventDefault()}
+                >
+                  <Upload className="h-8 w-8 text-gray-400 mx-auto mb-2" />
+                  <p className="text-sm text-gray-500">Drag and drop files here, or <span className="text-primary-600 underline">click to browse</span></p>
+                  <p className="text-xs text-gray-400 mt-1">PDF, DOCX, XLSX up to 10 MB</p>
                 </div>
+                {/* Attached files list */}
                 {documents.length > 0 && (
                   <div className="mt-3 space-y-2">
-                    {documents.map((doc) => (
-                      <div key={doc.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-3">
-                          <FileText className="h-5 w-5 text-gray-400" />
-                          <span className="text-sm text-gray-700">{doc.name}</span>
+                    {documents.map((doc, idx) => (
+                      <div key={idx} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg border border-gray-200">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <FileText className="h-5 w-5 text-primary-500 flex-shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-gray-800 truncate">{doc.name}</p>
+                            <p className="text-xs text-gray-400">{formatBytes(doc.size)}</p>
+                          </div>
                         </div>
-                        <button className="p-1 hover:bg-gray-200 rounded">
-                          <Trash2 className="h-4 w-4 text-gray-400" />
+                        <button
+                          type="button"
+                          onClick={() => removeDocument(idx)}
+                          className="p-1 hover:bg-red-100 rounded text-gray-400 hover:text-red-500 flex-shrink-0 ml-2"
+                        >
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     ))}
@@ -677,7 +760,7 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="proposal-deadline" className="block text-sm font-medium text-gray-700 mb-1">
-                    Proposal Deadline *
+                    Proposal Deadline <Req />
                   </label>
                   <input
                     id="proposal-deadline"
@@ -685,8 +768,9 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
                     value={publishSettings.deadline}
                     onChange={(e) => updatePublishSettings('deadline', e.target.value)}
                     required
-                    className="w-full rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500"
+                    className={`w-full rounded-md shadow-sm focus:border-primary-500 focus:ring-primary-500 ${!publishSettings.deadline ? 'border-red-300' : 'border-gray-300'}`}
                   />
+                  {!publishSettings.deadline && <p className="mt-1 text-xs text-red-500">Required</p>}
                 </div>
 
                 <div>
@@ -716,13 +800,21 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
                 </div>
 
                 <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
-                  <p className="text-sm font-medium text-gray-900">Readiness check</p>
-                  <ul className="mt-2 space-y-1 text-sm text-gray-600">
-                    <li>• Title: {draftData.title ? 'Ready' : 'Missing'}</li>
-                    <li>• Requirements summary: {draftData.requirements_summary ? 'Ready' : 'Missing'}</li>
-                    <li>• Suppliers: {publishSettings.selected_suppliers.length > 0 ? 'Ready' : 'Missing'}</li>
-                    <li>• Proposal deadline: {publishSettings.deadline ? 'Ready' : 'Missing'}</li>
-                  </ul>
+                  <p className="text-sm font-medium text-gray-900 mb-3">Readiness Check</p>
+                  {[
+                    { label: 'RFP Title', ok: !!draftData.title.trim() },
+                    { label: 'Requirements Summary', ok: !!draftData.requirements_summary.trim() },
+                    { label: 'Suppliers selected', ok: publishSettings.selected_suppliers.length > 0 },
+                    { label: 'Proposal Deadline', ok: !!publishSettings.deadline },
+                  ].map(({ label, ok }) => (
+                    <div key={label} className="flex items-center gap-2 py-1">
+                      {ok
+                        ? <CheckCircle2 className="h-4 w-4 text-green-500 flex-shrink-0" />
+                        : <XCircle className="h-4 w-4 text-red-500 flex-shrink-0" />}
+                      <span className={`text-sm ${ok ? 'text-gray-700' : 'text-red-600 font-medium'}`}>{label}</span>
+                      <span className={`text-xs ml-auto ${ok ? 'text-green-600' : 'text-red-500'}`}>{ok ? 'Ready' : 'Missing'}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -790,7 +882,7 @@ export default function RfpPublisher({ onCancel, onPublished }: RfpPublisherProp
                 </button>
                 <button
                   onClick={handlePublish}
-                  disabled={publishing || !draftData.title || !draftData.requirements_summary || !publishSettings.deadline || publishSettings.selected_suppliers.length === 0}
+                  disabled={publishing || !draftData.title.trim() || !draftData.requirements_summary.trim() || !publishSettings.deadline || publishSettings.selected_suppliers.length === 0}
                   className="px-8 py-3 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 flex items-center gap-2"
                 >
                   <Send className="h-5 w-5" />

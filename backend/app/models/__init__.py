@@ -14,6 +14,7 @@ class RoleEnum(str, enum.Enum):
     BANK_EXECUTIVE = "bank_executive"
     FINANCE = "finance"
     ARCHITECT = "architect"
+    BANK_ADMIN = "bank_admin"  # Full-workflow demo role: can approve at all stages
 
 
 class ProjectStatusEnum(str, enum.Enum):
@@ -209,6 +210,13 @@ class Project(Base):
     # Stores the workflow state for non-data-derivable states (e.g. estimation_in_progress)
     workflow_state = Column(String(50), nullable=True)
 
+    # Dual-portal: "bank" (default) or "vendor"
+    side = Column(String(10), default="bank", nullable=False, server_default="bank")
+    # For vendor-side projects: FK back to the originating bank project
+    rfp_project_id = Column(Integer, ForeignKey("projects.id"), nullable=True)
+    # For vendor-side projects: the vendor user who owns this project copy
+    vendor_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
     # Relationships
     owner = relationship("User", foreign_keys=[owner_id], back_populates="projects")
     assignee = relationship("User", foreign_keys=[assigned_to])
@@ -218,6 +226,8 @@ class Project(Base):
     baselines = relationship("ProjectBaseline", foreign_keys="ProjectBaseline.project_id", back_populates="project", cascade="all, delete-orphan")
     current_baseline = relationship("ProjectBaseline", foreign_keys=[current_baseline_id])
     selected_vendor = relationship("User", foreign_keys=[selected_vendor_id])
+    vendor_user = relationship("User", foreign_keys=[vendor_user_id])
+    rfp_project = relationship("Project", foreign_keys=[rfp_project_id], remote_side="Project.id")
 
 
 class Document(Base):

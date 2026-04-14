@@ -42,9 +42,9 @@ class BaselineService:
         if not project:
             raise ValueError(f"Project {project_id} not found")
 
-        # Extract data
-        estimation_data = baseline_data.get("estimation_data", {})
-        ai_prediction = baseline_data.get("ai_prediction", {})
+        # Extract data — coerce None to {} so downstream .get() calls are safe
+        estimation_data = baseline_data.get("estimation_data") or {}
+        ai_prediction = baseline_data.get("ai_prediction") or {}
 
         # Calculate totals from AI prediction or estimation data
         estimated_total_cost = BaselineService._calculate_estimated_total_cost(estimation_data, ai_prediction)

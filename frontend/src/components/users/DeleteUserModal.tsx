@@ -19,6 +19,12 @@ export default function DeleteUserModal({ user, onClose, onConfirm, loading }: D
     switch (role) {
       case 'admin':
         return 'bg-red-100 text-red-700';
+      case 'bank_admin':
+        return 'bg-orange-100 text-orange-700';
+      case 'bank_user':
+        return 'bg-sky-100 text-sky-700';
+      case 'bank_executive':
+        return 'bg-indigo-100 text-indigo-700';
       case 'sales':
         return 'bg-blue-100 text-blue-700';
       case 'finance':

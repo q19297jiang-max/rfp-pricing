@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { formatCurrency, formatDate, formatDateTime } from '../utils/format';
 import { Quotation, ResourceSizingAssumptions } from '../types';
 import { projectsService, quotationsService } from '../services/projects.service';
@@ -7,6 +7,7 @@ import { pricingService } from '../services/pricing.service';
 import baselinesService from '../services/baselines.service';
 import rfpService from '../services/rfp.service';
 import vendorsService from '../services/vendors.service';
+import { vendorService } from '../services/vendor.service';
 import { useProjectDocuments } from '../hooks/useProjectDocuments';
 
 type ChatPricingResult = {
@@ -127,9 +128,14 @@ export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const pid = parseInt(id || '1');
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
-  const resolveInitialTab = (): 'overview' | 'documents' | 'quotations' | 'chat' => {
+  // Determine portal side from the URL first (fast, no async), confirmed by project.side once loaded.
+  // Using the URL prevents a flash of bank-UI while the project record is loading.
+  const isVendorPortalUrl = location.pathname.startsWith('/vendor');
+
+  const resolveInitialTab = (): 'overview' | 'documents' | 'quotations' | 'chat' | 'estimate' | 'comparison' => {
     const tab = searchParams.get('tab');
     if (tab === 'documents' || tab === 'quotations' || tab === 'chat' || tab === 'estimate' || tab === 'comparison') {
       return tab;
@@ -224,6 +230,11 @@ export default function ProjectDetailPage() {
   const isAdmin = currentUser?.role === 'admin';
   const isArchitect = currentUser?.role === 'architect';
   const isExecutive = currentUser?.role === 'bank_executive';
+  const isBankAdmin = currentUser?.role === 'bank_admin'; // Full-workflow demo role
+  // URL is the authoritative source — project.side confirms once loaded.
+  // This prevents a flash of bank-UI while the project record is in-flight.
+  const isVendorSide = isVendorPortalUrl || project?.side === 'vendor';
+  const projectBasePath = isVendorSide ? '/vendor/projects' : '/bank/projects';
 
   const {
     documents,
@@ -263,10 +274,18 @@ export default function ProjectDetailPage() {
 
   // load project info once
   useEffect(() => {
-    projectsService.getProject(pid)
+    const loadProject = isVendorPortalUrl
+      ? vendorService.getProject(pid)
+      : projectsService.getProject(pid);
+
+    loadProject
       .then(async (loadedProject) => {
         setProject(loadedProject);
-        await fetchWorkflowHubData(loadedProject.id);
+        // Only fetch bank-side workflow data (baselines, RFP status, vendor selection)
+        // for bank portal projects — vendor copies don't have these records.
+        if (!isVendorPortalUrl) {
+          await fetchWorkflowHubData(loadedProject.id);
+        }
       })
       .catch((err) => {
         console.error('Failed to load project:', err);
@@ -319,13 +338,13 @@ export default function ProjectDetailPage() {
   }, [activeTab, chatMessages, chatSending]);
 
   useEffect(() => {
-    if (project && activeTab === 'quotations') {
+    if (project && activeTab === 'quotations' && isVendorSide) {
       fetchQuotations();
     }
-  }, [project, activeTab]);
+  }, [project, activeTab, isVendorSide]);
 
   useEffect(() => {
-    if (activeTab !== 'quotations') return;
+    if (activeTab !== 'quotations' || !isVendorSide) return;
 
     const loadCatalogItems = async () => {
       try {
@@ -345,7 +364,7 @@ export default function ProjectDetailPage() {
   }, [activeTab]);
 
   useEffect(() => {
-    if (activeTab !== 'quotations') {
+    if (activeTab !== 'quotations' || !isVendorSide) {
       return;
     }
 
@@ -460,8 +479,8 @@ export default function ProjectDetailPage() {
   };
   const statusDisplayLabel: Record<string, string> = {
     draft: 'Draft',
-    under_review: 'Under Review',
-    submitted: 'Submitted',
+    under_review: isVendorSide ? 'Under Review' : 'Pending Approval',
+    submitted: isVendorSide ? 'Submitted' : 'Bids Received',
     won: 'Won',
     lost: 'Lost',
   };
@@ -473,14 +492,21 @@ export default function ProjectDetailPage() {
   const nextStatuses = statusTransitions[project.status] || [];
   const workflowStatuses = nextStatuses.filter((status) => status !== 'won' && status !== 'lost');
   const canMarkOutcome = project.status === 'submitted';
-  const isDraftProject = project.status === 'draft';
+  // Bank-side project is editable while in draft or under_review (approval in progress).
+  // Once the RFP is published or project reaches a terminal state, editing is locked.
+  const rfpAlreadyPublished = !isVendorSide && rfpStatus?.rfp_status === 'published';
+  const isDraftProject = (project.status === 'draft' || (!isVendorSide && project.status === 'under_review')) && !rfpAlreadyPublished;
   const latestQuotation = quotations.length > 0 ? quotations[quotations.length - 1] : null;
   const latestBaseline = baselines.length > 0 ? baselines[0] : null;
   const approvedBaseline = baselines.find((baseline) => baseline.approval_stage === 'approved' || baseline.approval_status === 'approved') || null;
-  const pendingBaseline = baselines.find((baseline) => baseline.approval_status === 'pending') || null;
+  // Once RFP is published the approval workflow is complete — suppress stale pending baselines
+  // so the Baseline Approval card doesn't show lingering test/draft baselines as "needs action".
+  const pendingBaseline = rfpAlreadyPublished
+    ? null
+    : (baselines.find((baseline) => baseline.approval_status === 'pending') || null);
   const pendingApprovalStage: 'technical' | 'executive' = pendingBaseline?.approval_stage === 'executive' ? 'executive' : 'technical';
-  const canApproveTechnical = !!pendingBaseline && pendingApprovalStage === 'technical' && (isArchitect || isAdmin);
-  const canApproveExecutive = !!pendingBaseline && pendingApprovalStage === 'executive' && (isExecutive || isAdmin);
+  const canApproveTechnical = !!pendingBaseline && pendingApprovalStage === 'technical' && (isArchitect || isAdmin || isBankAdmin);
+  const canApproveExecutive = !!pendingBaseline && pendingApprovalStage === 'executive' && (isExecutive || isAdmin || isBankAdmin);
   const workflowHubStages = [
     { key: 'project_created', label: 'Created', done: true, current: !latestBaseline },
     { key: 'estimation', label: 'Estimation', done: !!latestBaseline, current: !!latestBaseline && !approvedBaseline },
@@ -531,7 +557,7 @@ export default function ProjectDetailPage() {
 
     try {
       await projectsService.deleteProject(project.id);
-      navigate('/projects');
+      navigate(projectBasePath);
     } catch {
       setActionError('Failed to delete project.');
     }
@@ -1162,7 +1188,7 @@ export default function ProjectDetailPage() {
       {/* Header */}
       <div className="mb-6 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
         <button
-          onClick={() => navigate('/projects')}
+          onClick={() => navigate(`${projectBasePath}`)}
           className="text-sm text-gray-600 hover:text-gray-900 mb-4 flex items-center gap-1 transition-colors"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1188,7 +1214,8 @@ export default function ProjectDetailPage() {
             </div>
           </div>
           <div className="flex gap-2">
-            {isDraftProject && (
+            {/* Bank-side project management: Edit + Delete — never shown to vendors */}
+            {isDraftProject && !isVendorSide && (
               <>
                 <button
                   onClick={() => {
@@ -1196,63 +1223,202 @@ export default function ProjectDetailPage() {
                     setIsEditingProject((prev) => !prev);
                     setActiveTab('overview');
                   }}
-                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+                  className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm"
                 >
                   {isEditingProject ? 'Cancel Edit' : 'Edit'}
                 </button>
                 <button
                   onClick={handleDeleteProject}
-                  className="px-4 py-2 border border-red-300 text-red-700 rounded-lg hover:bg-red-50 transition-colors"
+                  className="px-4 py-2 border border-red-300 text-red-700 rounded-lg hover:bg-red-50 transition-colors text-sm"
                 >
                   Delete
                 </button>
               </>
             )}
-            {/* Bank-side actions */}
-            {(currentUser?.role === 'bank_user' || currentUser?.role === 'bank_executive' || currentUser?.role === 'admin') && (
-              <>
-                <button
-                  onClick={() => navigate(`/projects/${project.id}/estimate`)}
-                  className="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors flex items-center gap-2"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                  </svg>
-                  AI Estimate
-                </button>
-                <button
-                  onClick={() => navigate(`/projects/${project.id}/customize`)}
-                  className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors flex items-center gap-2"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m0 2a2 2 0 100 4m0-4a2 2 0 110-4" />
-                  </svg>
-                  Customizations
-                </button>
-                <button
-                  onClick={() => navigate(`/projects/${project.id}/publish`)}
-                  className="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors flex items-center gap-2"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0l7.89-5.26a2 2 0 002.22 0l7.89-5.26a2 2 0 002.22 0l7.89 5.26a2 2 0 002.22 0l7.89-5.26a2 2 0 002.22 0l7.89 5.26M16 3h6m-6-4h.01M19 9h.01M9 16h.01" />
-                  </svg>
-                  Publish RFP
-                </button>
-                {quotations.length > 0 && (
-                  <button
-                    onClick={() => navigate(`/projects/${project.id}/comparison`)}
-                    className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center gap-2"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 002 2h2a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                    </svg>
-                    Compare Vendors
-                  </button>
-                )}
-              </>
+            {/* Vendor-side actions */}
+            {isVendorSide && (
+              <button
+                onClick={() => setActiveTab('quotations')}
+                className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors flex items-center gap-2"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                My Quotation
+              </button>
             )}
           </div>
         </div>
+
+        {/* ── Bank-side 6-step Workflow Stepper ───────────────────────────── */}
+        {!isVendorSide && (() => {
+          const rfpPublished = rfpStatus?.rfp_status === 'published';
+          const vendorSelected = !!selectedVendor?.selected;
+
+          // Determine which steps are "done" based on real project data
+          const isDone = (step: number): boolean => {
+            // Step 1 (Initiate): always done — project exists
+            if (step === 1) return true;
+            // Step 2 (Define Scope): always done — project has name/customer by definition
+            if (step === 2) return true;
+            // Step 3 (Cost Estimation): done when any baseline exists
+            if (step === 3) return !!(latestBaseline || pendingBaseline || approvedBaseline || rfpPublished || vendorSelected);
+            // Step 4 (RFP Review): done when baseline approved, or RFP published, or vendor selected
+            if (step === 4) return !!(approvedBaseline || rfpPublished || vendorSelected);
+            // Step 5 (Publish & Send): done when RFP is published or vendor selected
+            if (step === 5) return !!(rfpPublished || vendorSelected);
+            // Step 6 (Evaluate & Select): done when vendor is selected
+            if (step === 6) return !!vendorSelected;
+            return false;
+          };
+
+          // Current active step: the first not-done step, or 6 if all done
+          let activeStep = 6;
+          for (let i = 1; i <= 6; i++) {
+            if (!isDone(i)) { activeStep = i; break; }
+          }
+          if (vendorSelected) activeStep = 6;
+
+          const steps = [
+            {
+              num: 1, label: 'Initiate',
+              hint: 'Project created',
+              route: `${projectBasePath}/${project.id}`,
+            },
+            {
+              num: 2, label: 'Define Scope',
+              hint: 'Requirements & scope set',
+              route: `${projectBasePath}/${project.id}`,
+            },
+            {
+              num: 3, label: 'Cost Estimation',
+              hint: 'Run AI cost estimation',
+              route: `${projectBasePath}/${project.id}/estimate`,
+            },
+            {
+              num: 4, label: 'RFP Review',
+              hint: 'Technical & executive approval',
+              route: `${projectBasePath}/${project.id}`,
+            },
+            {
+              num: 5, label: 'Publish & Send',
+              hint: 'Distribute RFP to vendors',
+              route: `${projectBasePath}/${project.id}/publish`,
+            },
+            {
+              num: 6, label: 'Evaluate & Select',
+              hint: 'Compare bids, award contract',
+              route: `${projectBasePath}/${project.id}/comparison`,
+            },
+          ];
+
+          return (
+            <div className="mt-5 pt-5 border-t border-gray-100">
+              {/* Step bar */}
+              <nav aria-label="Workflow steps" className="flex items-center gap-0 overflow-x-auto pb-1">
+                {steps.map((step, idx) => {
+                  const done  = isDone(step.num);
+                  const active = step.num === activeStep;
+
+                  return (
+                    <div key={step.num} className="flex items-center flex-shrink-0">
+                      {/* Connector line */}
+                      {idx > 0 && (
+                        <div className={`w-6 h-0.5 flex-shrink-0 ${isDone(step.num - 1) ? 'bg-green-400' : 'bg-gray-200'}`} />
+                      )}
+
+                      <button
+                        onClick={() => navigate(step.route)}
+                        title={step.hint}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-all whitespace-nowrap ${
+                          done
+                            ? 'bg-green-50 text-green-700 border-green-200 hover:bg-green-100 cursor-pointer'
+                            : active
+                            ? 'bg-primary-600 text-white border-primary-600 shadow-sm hover:bg-primary-700 cursor-pointer ring-2 ring-primary-200'
+                            : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100 cursor-pointer'
+                        }`}
+                      >
+                        {done ? (
+                          <svg className="w-3 h-3 flex-shrink-0 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                          </svg>
+                        ) : (
+                          <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold flex-shrink-0 ${
+                            active ? 'bg-white text-primary-700' : 'bg-gray-300 text-gray-500'
+                          }`}>
+                            {step.num}
+                          </span>
+                        )}
+                        <span>{step.label}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </nav>
+
+              {/* CTA row — what to do next */}
+              {(() => {
+                let msg = '';
+                let btnLabel = '';
+                let btnRoute = '';
+                let btnStyle = 'bg-primary-600 hover:bg-primary-700 text-white';
+
+                if (vendorSelected) {
+                  msg = `Contract awarded to ${selectedVendor.vendor_name || 'selected vendor'}.`;
+                } else if (rfpPublished && (rfpStatus?.invitations_accepted ?? 0) > 0) {
+                  msg = 'Vendor bids received. Evaluate and select a winner.';
+                  btnLabel = 'Evaluate Bids →';
+                  btnRoute = `${projectBasePath}/${project.id}/comparison`;
+                  btnStyle = 'bg-green-600 hover:bg-green-700 text-white';
+                } else if (rfpPublished) {
+                  const n = rfpStatus?.invitations_sent ?? 0;
+                  msg = `RFP published${n ? ` (${n} vendors invited)` : ''}. Waiting for vendor responses.`;
+                } else if (approvedBaseline) {
+                  msg = 'Baseline approved. Publish the RFP to invite vendor bids.';
+                  btnLabel = 'Publish RFP →';
+                  btnRoute = `${projectBasePath}/${project.id}/publish`;
+                  btnStyle = 'bg-orange-600 hover:bg-orange-700 text-white';
+                } else if (pendingBaseline) {
+                  msg = 'Cost baseline submitted for review — awaiting approval.';
+                  btnLabel = 'View Approval →';
+                  btnRoute = `${projectBasePath}/${project.id}`;
+                  btnStyle = 'bg-amber-600 hover:bg-amber-700 text-white';
+                } else if (latestBaseline) {
+                  msg = 'Previous baseline was not approved. Revise and re-run estimation.';
+                  btnLabel = 'Re-run Estimation →';
+                  btnRoute = `${projectBasePath}/${project.id}/estimate`;
+                } else {
+                  msg = 'Run AI cost estimation to build an internal pricing baseline.';
+                  btnLabel = 'Run AI Estimation →';
+                  btnRoute = `${projectBasePath}/${project.id}/estimate`;
+                }
+
+                return (
+                  <div className="flex items-center gap-3 mt-3 flex-wrap">
+                    <p className="text-sm text-gray-600 flex-1 min-w-0">{msg}</p>
+                    {btnLabel && (
+                      <button
+                        onClick={() => navigate(btnRoute)}
+                        className={`flex-shrink-0 px-4 py-1.5 rounded-lg text-sm font-medium transition-colors ${btnStyle}`}
+                      >
+                        {btnLabel}
+                      </button>
+                    )}
+                    {vendorSelected && (
+                      <span className="flex items-center gap-1.5 text-sm font-medium text-green-700 bg-green-50 border border-green-200 px-3 py-1.5 rounded-lg">
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                        Contract Awarded
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          );
+        })()}
+
         {actionError && (
           <div className="mt-4 px-4 py-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md">
             {actionError}
@@ -1264,11 +1430,11 @@ export default function ProjectDetailPage() {
       <div className="border border-gray-200 rounded-xl bg-white px-4 mb-6 shadow-sm">
         <nav className="flex gap-8">
           {[
-            { id: 'overview', label: 'Overview' },
-            { id: 'documents', label: 'Documents' },
-            { id: 'quotations', label: 'Quotations' },
-            { id: 'chat', label: 'AI Assistant' },
-          ].map((tab) => (
+            { id: 'overview', label: 'Overview', show: true },
+            { id: 'documents', label: 'Documents', show: true },
+            { id: 'quotations', label: 'Quotations', show: isVendorSide },
+            { id: 'chat', label: 'AI Assistant', show: true },
+          ].filter(tab => tab.show).map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
@@ -1448,6 +1614,8 @@ export default function ProjectDetailPage() {
                 </dl>
               )}
 
+              {/* Project Status + legacy workflow progress — vendor side only */}
+              {isVendorSide && (
               <div className="mt-6 pt-4 border-t border-gray-200">
                 <h4 className="text-sm font-semibold text-gray-900 mb-2">Project Status</h4>
                 <p className="text-sm text-gray-600 mb-3 capitalize">
@@ -1531,90 +1699,42 @@ export default function ProjectDetailPage() {
                   <p className="text-sm text-gray-500">This status is terminal.</p>
                 )}
               </div>
+              )}
             </div>
 
             <div className="space-y-6">
-              <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Workflow Hub</h3>
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-xs font-medium uppercase tracking-wide text-gray-500 mb-2">Bank-side Progress</p>
-                    <ol className="space-y-2">
-                      {workflowHubStages.map((stage) => (
-                        <li
-                          key={stage.key}
-                          className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
-                            stage.current
-                              ? 'border-primary-300 bg-primary-50'
-                              : stage.done
-                                ? 'border-green-200 bg-green-50'
-                                : 'border-gray-200 bg-white'
-                          }`}
-                        >
-                          <span className={`text-sm font-medium ${stage.current ? 'text-primary-700' : stage.done ? 'text-green-700' : 'text-gray-600'}`}>
-                            {stage.label}
-                          </span>
-                          <span className={`text-xs font-medium ${stage.current ? 'text-primary-700' : stage.done ? 'text-green-700' : 'text-gray-400'}`}>
-                            {stage.current ? 'Current' : stage.done ? 'Done' : 'Pending'}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-
-                  <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
-                    <p className="text-xs font-medium uppercase tracking-wide text-gray-500 mb-2">Next Action</p>
-                    {!latestBaseline ? (
-                      <div className="space-y-2">
-                        <p className="text-sm text-gray-700">Create the first baseline estimate for this project.</p>
-                        <button
-                          onClick={() => navigate(`/projects/${project.id}/estimate`)}
-                          className="px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 text-sm"
-                        >
-                          Start Estimation
-                        </button>
-                      </div>
-                    ) : pendingBaseline ? (
-                      <div className="space-y-2">
-                        <p className="text-sm text-gray-700">Baseline approval is pending before the RFP can be published.</p>
-                        <p className="text-xs text-gray-500">Stage: {pendingBaseline.approval_stage || 'technical'} • Status: {pendingBaseline.approval_status || 'pending'}</p>
-                      </div>
-                    ) : approvedBaseline && rfpStatus?.rfp_status !== 'published' ? (
-                      <div className="space-y-2">
-                        <p className="text-sm text-gray-700">Baseline approved. Publish the RFP to invite suppliers.</p>
-                        <button
-                          onClick={() => navigate(`/projects/${project.id}/publish`)}
-                          className="px-3 py-1.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 text-sm"
-                        >
-                          Publish RFP
-                        </button>
-                      </div>
-                    ) : rfpStatus?.rfp_status === 'published' && !selectedVendor?.selected ? (
-                      <div className="space-y-2">
-                        <p className="text-sm text-gray-700">Track supplier responses and compare vendors once quotes arrive.</p>
-                        <button
-                          onClick={() => navigate(`/projects/${project.id}/comparison`)}
-                          disabled={quotations.length === 0}
-                          className="px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700 text-sm disabled:opacity-50"
-                        >
-                          Compare Vendors
-                        </button>
-                      </div>
-                    ) : selectedVendor?.selected ? (
-                      <div className="space-y-2">
-                        <p className="text-sm text-gray-700">Vendor selected. Move into contract preparation.</p>
-                        <p className="text-xs text-gray-500">Selected vendor: {selectedVendor.vendor_name || 'Unknown vendor'}</p>
-                      </div>
-                    ) : (
-                      <p className="text-sm text-gray-700">Review project details and continue the workflow.</p>
-                    )}
-                  </div>
+              {/* Vendor-side: show quotation quick-start card instead of workflow */}
+              {isVendorSide && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-6">
+                  <h3 className="text-lg font-semibold text-indigo-900 mb-2">Vendor Bid Workspace</h3>
+                  <p className="text-sm text-indigo-700 mb-4">
+                    Build your quotation for this RFP. Use the Quotations tab to enter pricing and the AI Assistant for cost estimates.
+                  </p>
+                  <button
+                    onClick={() => setActiveTab('quotations')}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-sm font-medium"
+                  >
+                    Open Quotations Tab →
+                  </button>
                 </div>
-              </div>
+              )}
 
+              {/* Baseline Approval — bank side only */}
+              {!isVendorSide && (
               <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
                 <h3 className="text-lg font-semibold text-gray-900 mb-4">Baseline Approval</h3>
-                {latestBaseline ? (
+                {/* RFP already published — approval is complete, no further action needed */}
+                {rfpAlreadyPublished ? (
+                  <div className="flex items-center gap-3 rounded-lg bg-green-50 border border-green-200 px-4 py-3">
+                    <svg className="w-5 h-5 text-green-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                    </svg>
+                    <div>
+                      <p className="text-sm font-medium text-green-800">Baseline approved &amp; RFP published</p>
+                      <p className="text-xs text-green-700 mt-0.5">The cost baseline was approved and the RFP has been sent to vendors. No further approval action is needed.</p>
+                    </div>
+                  </div>
+                ) : latestBaseline ? (
                   <div className="space-y-3">
                     <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
                       <span className="text-sm text-gray-600">Latest Baseline</span>
@@ -1678,12 +1798,62 @@ export default function ProjectDetailPage() {
                         </div>
                       </div>
                     )}
+                    {/* Waiting-for-approval status panel — visible to submitter who cannot approve */}
+                    {pendingBaseline && !canApproveTechnical && !canApproveExecutive && !isVendorSide && (
+                      <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+                          <p className="text-sm font-medium text-blue-800">
+                            Awaiting {pendingApprovalStage === 'technical' ? 'Technical Review' : 'Executive Approval'}
+                          </p>
+                        </div>
+                        <p className="text-xs text-blue-700">
+                          {pendingApprovalStage === 'technical'
+                            ? 'Your baseline has been submitted and is pending review by a Technical Architect. Once approved it will move to executive sign-off.'
+                            : 'Technical review passed. The baseline is now pending final sign-off by a Bank Executive.'}
+                        </p>
+                        <div className="rounded-md bg-white border border-blue-100 px-3 py-2 mt-1">
+                          <p className="text-xs font-medium text-blue-900 mb-1">Who needs to act next</p>
+                          <div className="flex items-start gap-2 text-xs text-blue-700">
+                            <span className="font-semibold shrink-0">Role:</span>
+                            <span>{pendingApprovalStage === 'technical' ? 'Technical Architect — log in as architect_user' : 'Bank Executive — log in as bank_exec'}</span>
+                          </div>
+                          <div className="flex items-start gap-2 text-xs text-blue-700 mt-0.5">
+                            <span className="font-semibold shrink-0">Steps:</span>
+                            <span>Open this project → Baseline Approval card → click <strong>Approve</strong></span>
+                          </div>
+                        </div>
+                        {/* Two-stage progress indicator */}
+                        <div className="flex items-center gap-2 pt-1">
+                          <div className={`flex items-center gap-1 text-xs ${pendingApprovalStage === 'technical' ? 'text-blue-700 font-medium' : 'text-green-700'}`}>
+                            {pendingApprovalStage === 'technical' ? (
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white text-[10px]">1</span>
+                            ) : (
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-green-600 text-white text-[10px]">✓</span>
+                            )}
+                            Technical Review
+                          </div>
+                          <div className="h-px flex-1 bg-blue-200" />
+                          <div className={`flex items-center gap-1 text-xs ${pendingApprovalStage === 'executive' ? 'text-blue-700 font-medium' : 'text-gray-400'}`}>
+                            {pendingApprovalStage === 'executive' ? (
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white text-[10px]">2</span>
+                            ) : (
+                              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-300 text-white text-[10px]">2</span>
+                            )}
+                            Executive Approval
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-sm text-gray-500">No baselines created yet.</p>
                 )}
               </div>
+              )}
 
+              {/* RFP Status — bank side only */}
+              {!isVendorSide && (
               <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
                 <h3 className="text-lg font-semibold text-gray-900 mb-4">RFP Status</h3>
                 <div className="space-y-3">
@@ -1705,24 +1875,37 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Vendors & Quotations</h3>
+                <h3 className="text-lg font-semibold text-gray-900 mb-4">{isVendorSide ? 'My Quotations' : 'Vendor Responses'}</h3>
                 <div className="space-y-3">
                   <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
                     <span className="text-sm text-gray-600">Documents</span>
                     <span className="text-sm font-medium text-gray-900">{documents.length}</span>
                   </div>
-                  <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
-                    <span className="text-sm text-gray-600">Quotations</span>
-                    <span className="text-sm font-medium text-gray-900">{quotations.length}</span>
-                  </div>
-                  <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
-                    <span className="text-sm text-gray-600">Latest Quote</span>
-                    <span className="text-sm font-medium text-gray-900">
-                      {latestQuotation ? formatCurrency(latestQuotation.total_price || 0, latestQuotation.currency || 'USD') : 'No quotes yet'}
-                    </span>
-                  </div>
+                  {/* Quotation count + latest quote: vendor-side only */}
+                  {isVendorSide && (
+                    <>
+                      <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
+                        <span className="text-sm text-gray-600">Quotations</span>
+                        <span className="text-sm font-medium text-gray-900">{quotations.length}</span>
+                      </div>
+                      <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
+                        <span className="text-sm text-gray-600">Latest Quote</span>
+                        <span className="text-sm font-medium text-gray-900">
+                          {latestQuotation ? formatCurrency(latestQuotation.total_price || 0, latestQuotation.currency || 'USD') : 'No quotes yet'}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {/* Vendor bids received: bank-side only */}
+                  {!isVendorSide && (
+                    <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
+                      <span className="text-sm text-gray-600">Bids Received</span>
+                      <span className="text-sm font-medium text-gray-900">{rfpStatus?.invitations_accepted || 0}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
                     <span className="text-sm text-gray-600">Selected Vendor</span>
                     <span className="text-sm font-medium text-gray-900">{selectedVendor?.selected ? selectedVendor.vendor_name || 'Selected' : 'Not selected'}</span>
@@ -1734,14 +1917,14 @@ export default function ProjectDetailPage() {
                 <h3 className="text-lg font-semibold text-gray-900 mb-4">Recent Activity</h3>
                 <ol className="space-y-3">
                   <li className="text-sm text-gray-700">Project created on {formatDate(project.created_at)}</li>
-                  {latestBaseline && (
+                  {!isVendorSide && latestBaseline && (
                     <li className="text-sm text-gray-700">Latest baseline saved with status {latestBaseline.approval_status || 'draft'}.</li>
                   )}
-                  {rfpStatus?.rfp_status === 'published' && (
+                  {!isVendorSide && rfpStatus?.rfp_status === 'published' && (
                     <li className="text-sm text-gray-700">RFP published with {rfpStatus?.invitations_sent || 0} supplier invitations.</li>
                   )}
-                  {quotations.length > 0 && (
-                    <li className="text-sm text-gray-700">{quotations.length} quotation{quotations.length === 1 ? '' : 's'} received for review.</li>
+                  {isVendorSide && quotations.length > 0 && (
+                    <li className="text-sm text-gray-700">{quotations.length} quotation{quotations.length === 1 ? '' : 's'} submitted.</li>
                   )}
                   {selectedVendor?.selected && (
                     <li className="text-sm text-gray-700">Vendor selected: {selectedVendor.vendor_name || 'Unknown vendor'}.</li>
@@ -1858,7 +2041,7 @@ export default function ProjectDetailPage() {
           </div>
         )}
 
-        {activeTab === 'quotations' && (
+        {activeTab === 'quotations' && isVendorSide && (
           <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
             <div className="p-4 border-b border-gray-200 flex items-center justify-between">
               <div>

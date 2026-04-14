@@ -58,6 +58,24 @@ def _ensure_default_admin_credentials() -> None:
             )
             db.add(admin_user)
 
+        # Seed bank_admin: full-workflow demo account (can approve at all stages)
+        bank_admin_user = db.query(User).filter(User.username == "bank_admin").first()
+        bank_admin_hash = get_password_hash("Admin123")
+        if bank_admin_user:
+            bank_admin_user.hashed_password = bank_admin_hash
+            bank_admin_user.role = RoleEnum.BANK_ADMIN
+            bank_admin_user.is_active = True
+            if not bank_admin_user.email:
+                bank_admin_user.email = "bank_admin@rfppricing.com"
+        else:
+            db.add(User(
+                username="bank_admin",
+                email="bank_admin@rfppricing.com",
+                hashed_password=bank_admin_hash,
+                role=RoleEnum.BANK_ADMIN,
+                is_active=True,
+            ))
+
         db.commit()
     finally:
         db.close()
@@ -171,6 +189,8 @@ def _apply_sqlite_compat_migrations() -> None:
         "price_before_discount": "NUMERIC(14,2) DEFAULT 0",
         "otc_amount": "NUMERIC(14,2) DEFAULT 0",
         "mrc_amount": "NUMERIC(14,2) DEFAULT 0",
+        "otc_factor": "NUMERIC(10,4)",
+        "mrc_factor": "NUMERIC(10,4)",
         "contract_duration_years": "INTEGER DEFAULT 5",
         "total_price": "NUMERIC(14,2) DEFAULT 0",
         "quotation_code": "VARCHAR(60)",
@@ -195,6 +215,27 @@ def _apply_sqlite_compat_migrations() -> None:
         "card_volume_forecast_10y": "NUMERIC(18,2) DEFAULT 0",
         "transaction_volume_forecast_5y": "NUMERIC(18,2) DEFAULT 0",
         "transaction_volume_forecast_10y": "NUMERIC(18,2) DEFAULT 0",
+        # Archive / workflow columns
+        "pre_archive_status": "TEXT",
+        "organization_type": "TEXT",
+        "published_to_suppliers": "INTEGER DEFAULT 0",
+        "rfp_deadline": "DATETIME",
+        "rfp_questions_deadline": "DATETIME",
+        "rfp_decision_date": "DATETIME",
+        "rfp_budget_visibility": "TEXT DEFAULT 'hidden'",
+        "rfp_status": "TEXT DEFAULT 'draft'",
+        "selected_vendor_id": "INTEGER",
+        "vendor_selection_date": "DATETIME",
+        "vendor_selection_justification": "TEXT",
+        "current_baseline_id": "INTEGER",
+        "required_customizations": "TEXT",
+        "target_budget": "NUMERIC(18,2)",
+        "risk_tolerance": "TEXT",
+        "workflow_state": "TEXT DEFAULT 'pricing'",
+        # Dual-portal columns
+        "side": "TEXT DEFAULT 'bank'",
+        "rfp_project_id": "INTEGER",
+        "vendor_user_id": "INTEGER",
     }
     required_margin_application_columns = {
         "project_id": "INTEGER",
@@ -345,8 +386,148 @@ def _apply_sqlite_compat_migrations() -> None:
             "UPDATE projects SET rfp_pricing_model = 'managed_service' WHERE rfp_pricing_model IS NULL"
         )
         conn.exec_driver_sql(
+            "UPDATE projects SET side = 'bank' WHERE side IS NULL"
+        )
+        conn.exec_driver_sql(
             "UPDATE quotations SET baseline_source = 'manual' WHERE baseline_source IS NULL"
         )
         conn.exec_driver_sql(
             "UPDATE quotations SET baseline_sample_size = 0 WHERE baseline_sample_size IS NULL"
         )
+
+        # Migrate quotation_line_items
+        qli_exists = conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='quotation_line_items'"
+        ).fetchone()
+        if qli_exists:
+            qli_columns = {
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(quotation_line_items)").fetchall()
+            }
+            required_qli_columns = {
+                "is_generated": "INTEGER DEFAULT 0",
+                "source_tag": "TEXT",
+                "cost_type": "TEXT",
+            }
+            for column_name, column_type in required_qli_columns.items():
+                if column_name not in qli_columns:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE quotation_line_items ADD COLUMN {column_name} {column_type}"
+                    )
+
+            # project_baselines — add columns introduced after initial schema creation
+            baseline_columns = {
+                row[1] for row in conn.exec_driver_sql(
+                    "SELECT * FROM pragma_table_info('project_baselines')"
+                ).fetchall()
+            }
+            required_baseline_columns = {
+                "baseline_name": "VARCHAR(200)",
+                "description": "TEXT",
+                "estimation_data": "JSON",
+                "ai_prediction": "JSON",
+                "notes": "TEXT",
+                "methodology": "VARCHAR(50)",
+                "updated_at": "DATETIME",
+            }
+            for column_name, column_type in required_baseline_columns.items():
+                if column_name not in baseline_columns:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE project_baselines ADD COLUMN {column_name} {column_type}"
+                    )
+
+            # Normalize enum values stored as uppercase NAME to lowercase VALUE.
+            # SQLAlchemy Enum(SomeEnum) columns on SQLite can end up storing the
+            # Python enum member name ('AI_PREDICTED') instead of its value
+            # ('ai_predicted'), which causes LookupError on read-back.
+            conn.exec_driver_sql(
+                "UPDATE project_baselines "
+                "SET estimation_method = lower(estimation_method) "
+                "WHERE estimation_method IS NOT NULL "
+                "AND estimation_method != lower(estimation_method)"
+            )
+            conn.exec_driver_sql(
+                "UPDATE project_baselines "
+                "SET confidence_level = lower(confidence_level) "
+                "WHERE confidence_level IS NOT NULL "
+                "AND confidence_level != lower(confidence_level)"
+            )
+
+        # rfp_invitations — fix SERIAL PK (PostgreSQL type not recognised by SQLite)
+        # and add columns introduced after initial schema creation.
+        rfp_inv_exists = conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='rfp_invitations'"
+        ).fetchone()
+        if rfp_inv_exists:
+            rfp_inv_id_type = conn.exec_driver_sql(
+                "SELECT type FROM pragma_table_info('rfp_invitations') WHERE name='id'"
+            ).fetchone()
+            if rfp_inv_id_type and rfp_inv_id_type[0].upper() != "INTEGER":
+                # The table was created with SERIAL (PostgreSQL type) which SQLite does
+                # not recognise as AUTOINCREMENT — PK values are never generated.
+                # Recreate the table with proper INTEGER PRIMARY KEY.
+                # Safe because this table is empty in practice (invitations are
+                # transient and created fresh each publish cycle).
+                conn.exec_driver_sql("DROP TABLE IF EXISTS rfp_invitations")
+                conn.exec_driver_sql(
+                    "CREATE TABLE rfp_invitations ("
+                    "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    "  project_id INTEGER NOT NULL,"
+                    "  supplier_id INTEGER NOT NULL,"
+                    "  invitation_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                    "  sent_at DATETIME,"
+                    "  viewed_at DATETIME,"
+                    "  viewed_date TIMESTAMP,"
+                    "  responded_at DATETIME,"
+                    "  status VARCHAR(20) DEFAULT 'pending',"
+                    "  message TEXT,"
+                    "  questions TEXT,"
+                    "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                    "  updated_at TIMESTAMP"
+                    ")"
+                )
+            else:
+                rfp_inv_columns = {
+                    row[1]
+                    for row in conn.exec_driver_sql("PRAGMA table_info(rfp_invitations)").fetchall()
+                }
+                required_rfp_inv_columns = {
+                    "sent_at": "DATETIME",
+                    "viewed_at": "DATETIME",
+                    "responded_at": "DATETIME",
+                    "message": "TEXT",
+                }
+                for column_name, column_type in required_rfp_inv_columns.items():
+                    if column_name not in rfp_inv_columns:
+                        conn.exec_driver_sql(
+                            f"ALTER TABLE rfp_invitations ADD COLUMN {column_name} {column_type}"
+                        )
+
+        # rfp_drafts — add rich-text section columns introduced after initial schema creation
+        rfp_drafts_exists = conn.exec_driver_sql(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='rfp_drafts'"
+        ).fetchone()
+        if rfp_drafts_exists:
+            rfp_drafts_columns = {
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(rfp_drafts)").fetchall()
+            }
+            required_rfp_drafts_columns = {
+                "title": "VARCHAR(500)",
+                "cover_letter": "TEXT",
+                "requirements_summary": "TEXT",
+                "scope_of_work": "TEXT",
+                "technical_requirements": "TEXT",
+                "compliance_requirements": "TEXT",
+                "pricing_requirements": "TEXT",
+                "evaluation_criteria": "TEXT",
+                "timeline": "TEXT",
+                "terms_and_conditions": "TEXT",
+                "status": "VARCHAR(20) DEFAULT 'draft'",
+                "user_id": "INTEGER",
+            }
+            for column_name, column_type in required_rfp_drafts_columns.items():
+                if column_name not in rfp_drafts_columns:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE rfp_drafts ADD COLUMN {column_name} {column_type}"
+                    )

@@ -7,6 +7,7 @@ import re
 from ..core.database import get_db
 from ..core.security import get_current_user_id, Permission, has_permission, normalize_role
 from ..models import User, Project, Document, ProjectStatusEnum
+from ..models.bank_side import ProjectBaseline
 from ..schemas import ProjectCreate, ProjectUpdate, ProjectResponse, DocumentResponse
 
 router = APIRouter()
@@ -122,12 +123,14 @@ async def get_projects(
     status: str = Query(None),
     customer_name: str = Query(None),
     show_archived: bool = Query(False, description="Include archived projects in results"),
+    side: str = Query(None, description="Filter by portal side: 'bank' or 'vendor'"),
     current_user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
     """Get all projects, sorted by creation date (newest first).
-    
+
     By default, archived projects are excluded. Use show_archived=true to include them.
+    Use side=bank to get bank-originated projects, side=vendor for vendor copies.
     """
     current_user = db.query(User).filter(User.id == current_user_id).first()
     current_user_role = normalize_role(current_user.role)
@@ -147,16 +150,50 @@ async def get_projects(
         query = query.filter(Project.status == status)
     if customer_name:
         query = query.filter(Project.customer_name.ilike(f"%{customer_name}%"))
+    if side:
+        query = query.filter(Project.side == side)
 
     if current_user_role != "admin":
         query = query.filter(
             (Project.owner_id == current_user_id) |
-            (Project.assigned_to == current_user_id)
+            (Project.assigned_to == current_user_id) |
+            (Project.vendor_user_id == current_user_id)
         )
 
     # Sort by created_at DESC (newest first)
     projects = query.order_by(Project.created_at.desc()).offset(skip).limit(limit).all()
-    return projects
+
+    # Inject baseline_stage: approval_stage of the latest baseline per project
+    if projects:
+        project_ids = [p.id for p in projects]
+        from sqlalchemy import func as sqlfunc
+        # Subquery: latest baseline id per project
+        latest_baseline_sq = (
+            db.query(
+                ProjectBaseline.project_id,
+                sqlfunc.max(ProjectBaseline.id).label("max_id"),
+            )
+            .filter(ProjectBaseline.project_id.in_(project_ids))
+            .group_by(ProjectBaseline.project_id)
+            .subquery()
+        )
+        latest_baselines = (
+            db.query(ProjectBaseline.project_id, ProjectBaseline.approval_stage)
+            .join(latest_baseline_sq, ProjectBaseline.id == latest_baseline_sq.c.max_id)
+            .all()
+        )
+        baseline_stage_map = {row.project_id: row.approval_stage for row in latest_baselines}
+    else:
+        baseline_stage_map = {}
+
+    # Build response dicts with the extra computed field
+    result = []
+    for p in projects:
+        d = ProjectResponse.model_validate(p).model_dump()
+        d['baseline_stage'] = baseline_stage_map.get(p.id)
+        result.append(d)
+    return result
+
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     project_data: ProjectCreate,
@@ -209,13 +246,26 @@ async def get_project(
         )
 
     if current_user_role != "admin":
-        if project.owner_id != current_user_id and project.assigned_to != current_user_id:
+        if (
+            project.owner_id != current_user_id
+            and project.assigned_to != current_user_id
+            and project.vendor_user_id != current_user_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not enough permissions",
             )
 
-    return project
+    # Inject baseline_stage: approval_stage of the latest baseline
+    latest_baseline = (
+        db.query(ProjectBaseline)
+        .filter(ProjectBaseline.project_id == project_id)
+        .order_by(ProjectBaseline.id.desc())
+        .first()
+    )
+    d = ProjectResponse.model_validate(project).model_dump()
+    d['baseline_stage'] = latest_baseline.approval_stage if latest_baseline else None
+    return d
 
 
 @router.put("/{project_id}", response_model=ProjectResponse)
@@ -242,7 +292,11 @@ async def update_project(
         )
 
     if current_user_role != "admin":
-        if project.owner_id != current_user_id and project.assigned_to != current_user_id:
+        if (
+            project.owner_id != current_user_id
+            and project.assigned_to != current_user_id
+            and project.vendor_user_id != current_user_id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not enough permissions",

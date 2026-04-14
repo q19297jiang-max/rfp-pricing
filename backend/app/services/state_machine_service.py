@@ -9,7 +9,7 @@ This service manages state transitions for the complete bank-side workflow:
 from enum import Enum
 from typing import Optional, List, Tuple, Literal
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from datetime import datetime, timezone
 
 from ..models import Project, ProjectBaseline, User, RfpInvitation
 from ..models.bank_side import ApprovalStageEnum, ApprovalStatusEnum
@@ -207,7 +207,7 @@ class StateMachineService:
         elif new_state == ProjectState.VENDOR_SELECTED:
             if context and "vendor_id" in context:
                 project.selected_vendor_id = context["vendor_id"]
-                project.vendor_selection_date = text("CURRENT_TIMESTAMP")
+                project.vendor_selection_date = datetime.now(timezone.utc)
             if context and "justification" in context:
                 project.vendor_selection_justification = context["justification"]
 
@@ -258,10 +258,29 @@ class StateMachineService:
         db.commit()
         db.refresh(baseline)
 
-        # Update project state
-        cls.transition_project_state(
-            db, baseline.project_id, ProjectState.BASELINE_PENDING_TECHNICAL
-        )
+        # Update project state only when the project is in an early-enough state.
+        # If the project is already RFP_PUBLISHED, QUOTES_RECEIVED, VENDOR_SELECTED,
+        # or BASELINE_APPROVED (re-estimation after approval), the state machine
+        # must not regress — just leave the project state alone.
+        _states_that_allow_resubmit = {
+            ProjectState.DRAFT,
+            ProjectState.ESTIMATION_IN_PROGRESS,
+            ProjectState.ESTIMATION_COMPLETED,
+            ProjectState.BASELINE_CHANGES_REQUESTED,
+            ProjectState.BASELINE_REJECTED,
+        }
+        try:
+            current_state = cls.get_project_state(db, baseline.project_id)
+            if current_state in _states_that_allow_resubmit:
+                cls.transition_project_state(
+                    db, baseline.project_id, ProjectState.BASELINE_PENDING_TECHNICAL
+                )
+            # For all other states (BASELINE_PENDING_TECHNICAL already, or downstream)
+            # the baseline fields are already updated — no project-level transition needed.
+        except StateTransitionError:
+            # Transition not valid for current state — safe to ignore since the
+            # baseline approval fields are already persisted above.
+            pass
 
         return baseline
 
@@ -288,14 +307,15 @@ class StateMachineService:
             raise ValueError(f"Approver {approver_id} not found")
 
         # Conflict of interest: creator cannot approve their own baseline
-        if baseline.created_by == approver_id:
+        # Exception: bank_admin is a full-workflow demo role — bypass COI check
+        if baseline.created_by == approver_id and approver.role not in ["admin", "bank_admin"]:
             raise ValueError(
                 f"User {approver_id} cannot approve their own baseline (conflict of interest)"
             )
 
         if stage == "technical":
             # Check if approver is architect or admin
-            if approver.role not in ["architect", "admin"]:
+            if approver.role not in ["architect", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only architects and admins can approve technical stage"
                 )
@@ -307,7 +327,7 @@ class StateMachineService:
 
             # Update baseline
             baseline.technical_approver_id = approver_id
-            baseline.technical_approval_date = text("CURRENT_TIMESTAMP")
+            baseline.technical_approval_date = datetime.now(timezone.utc)
             baseline.technical_comments = comments
             baseline.approval_stage = "executive"
             baseline.approval_status = "pending"
@@ -319,7 +339,7 @@ class StateMachineService:
 
         elif stage == "executive":
             # Check if approver is bank_executive or admin
-            if approver.role not in ["bank_executive", "admin"]:
+            if approver.role not in ["bank_executive", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only bank executives and admins can approve executive stage"
                 )
@@ -331,7 +351,7 @@ class StateMachineService:
 
             # Update baseline
             baseline.executive_approver_id = approver_id
-            baseline.executive_approval_date = text("CURRENT_TIMESTAMP")
+            baseline.executive_approval_date = datetime.now(timezone.utc)
             baseline.executive_comments = comments
             baseline.approval_stage = "approved"
             baseline.approval_status = "approved"
@@ -370,7 +390,7 @@ class StateMachineService:
 
         # Update baseline
         if stage == "technical":
-            if approver.role not in ["architect", "admin"]:
+            if approver.role not in ["architect", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only architects and admins can reject at technical stage"
                 )
@@ -380,7 +400,7 @@ class StateMachineService:
                 )
             baseline.technical_comments = reason
         else:
-            if approver.role not in ["bank_executive", "admin"]:
+            if approver.role not in ["bank_executive", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only bank executives and admins can reject at executive stage"
                 )
@@ -427,7 +447,7 @@ class StateMachineService:
 
         # Update baseline
         if stage == "technical":
-            if approver.role not in ["architect", "admin"]:
+            if approver.role not in ["architect", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only architects and admins can request changes at technical stage"
                 )
@@ -437,7 +457,7 @@ class StateMachineService:
                 )
             baseline.technical_comments = changes
         else:
-            if approver.role not in ["bank_executive", "admin"]:
+            if approver.role not in ["bank_executive", "admin", "bank_admin"]:
                 raise StateTransitionError(
                     "Only bank executives and admins can request changes at executive stage"
                 )
@@ -560,7 +580,7 @@ class StateMachineService:
 
         # Update project
         project.selected_vendor_id = vendor_id
-        project.vendor_selection_date = text("CURRENT_TIMESTAMP")
+        project.vendor_selection_date = datetime.now(timezone.utc)
         project.vendor_selection_justification = justification
 
         db.add(project)

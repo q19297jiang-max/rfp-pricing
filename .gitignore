@@ -38,3 +38,14 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Uploaded files (runtime artifacts)
+backend/uploads/
+
+# Claude Code local settings
+.claude/settings.local.json

@@ -7,14 +7,16 @@ interface RequireRoleProps {
   children: React.ReactNode;
 }
 
+const VENDOR_ROLES = new Set<User['role']>(['admin', 'sales']);
+
 /**
  * Route guard component that restricts access based on user roles.
- * Redirects to dashboard if user doesn't have required role.
+ * - Unauthenticated → /login
+ * - Wrong role → redirect to correct portal dashboard
  */
 export default function RequireRole({ allowedRoles, children }: RequireRoleProps) {
   const { user, loading, isAuthenticated } = useAuth();
 
-  // Show loading spinner while checking authentication
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -23,16 +25,16 @@ export default function RequireRole({ allowedRoles, children }: RequireRoleProps
     );
   }
 
-  // Redirect to login if not authenticated
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
   }
 
-  // Redirect to dashboard if user doesn't have required role
   if (!allowedRoles.includes(user.role)) {
-    return <Navigate to="/" replace />;
+    // Send to the correct portal based on user role
+    const fallback = VENDOR_ROLES.has(user.role) ? '/vendor/dashboard' : '/bank/dashboard';
+    return <Navigate to={fallback} replace />;
   }
 
-  // User has required role, render children
   return <>{children}</>;
 }
+

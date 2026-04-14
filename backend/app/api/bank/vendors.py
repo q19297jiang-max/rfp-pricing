@@ -14,6 +14,7 @@ from ...models import User, Project, Quotation
 from ...models.bank_side import VendorProposalAssessment
 from ...services.state_machine_service import StateMachineService
 from ...services.notification_service import notification_service
+from .deps import require_bank_role
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def _fire(coro) -> None:
     except Exception as exc:
         logger.warning("Notification dispatch error: %s", exc)
 
-router = APIRouter(prefix="/bank/vendors", tags=["bank-vendors"])
+router = APIRouter(prefix="/bank/vendors", tags=["bank-vendors"], dependencies=[Depends(require_bank_role)])
 
 
 # ============================================

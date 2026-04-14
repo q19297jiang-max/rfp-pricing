@@ -260,8 +260,21 @@ class ProjectResponse(ProjectBase):
     id: int
     project_code: Optional[str] = None
     owner_id: int
+    # Override rfp_pricing_model to accept any stored value (DB may contain
+    # legacy values like 'transactional' that predate the current enum set)
+    rfp_pricing_model: str = "managed_service"
+    # Dual-portal fields
+    side: str = "bank"
+    rfp_project_id: Optional[int] = None
+    vendor_user_id: Optional[int] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
+    # Workflow state fields — used by dashboard + project list stage calculation
+    rfp_status: Optional[str] = None
+    workflow_state: Optional[str] = None
+    # Latest baseline approval stage — primary signal for stage 3/4 detection
+    # Values: 'technical' | 'executive' | 'approved' | 'rejected' | 'changes_requested' | None
+    baseline_stage: Optional[str] = None
 
 
 # --- Document Schemas ---

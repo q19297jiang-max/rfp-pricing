@@ -47,7 +47,7 @@ async def health():
 
 
 # Import routers
-from .api import auth, users, pricing_catalog, margin_rules, projects, quotations, dashboard, financial_metrics, documents, chat, resource_sizing, ai
+from .api import auth, users, pricing_catalog, margin_rules, projects, quotations, dashboard, financial_metrics, documents, chat, resource_sizing, ai, vendor
 from .api.bank import baselines, rfp, vendors, benchmarks
 
 # Include routers
@@ -68,3 +68,5 @@ app.include_router(baselines.router, prefix="/api/v1", tags=["Bank Baselines"])
 app.include_router(rfp.router, prefix="/api/v1", tags=["Bank RFP"])
 app.include_router(vendors.router, prefix="/api/v1", tags=["Bank Vendors"])
 app.include_router(benchmarks.router, prefix="/api/v1", tags=["Bank Benchmarks"])
+# Vendor-side portal APIs
+app.include_router(vendor.router, prefix="/api/v1", tags=["Vendor Portal"])

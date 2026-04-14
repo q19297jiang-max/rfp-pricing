@@ -13,13 +13,18 @@ You analyze project requirements and provide cost, effort, and duration estimate
 
 Respond ONLY with valid JSON."""
 
-PROJECT_PREDICTION_PROMPT = """Estimate the cost and effort for the following banking project:
+PROJECT_PREDICTION_PROMPT = """Estimate the cost and effort for the following banking technology project.
+You are an expert estimator with deep knowledge of banking software delivery. Provide realistic estimates
+based on the project complexity, team ramp-up, regulatory compliance overhead, integration work, and
+UAT/certification cycles typical in financial services.
 
 PROJECT TYPE: {project_type}
+PRIMARY OBJECTIVE: {primary_objective}
+TARGET LAUNCH DATE: {target_timeline}
 
 VOLUME METRICS:
 - Cards/Accounts: {volume_cards}
-- Countries: {volume_countries}
+- Countries/Markets: {volume_countries}
 - Transactions per day: {volume_transactions}
 
 FEATURE REQUIREMENTS:
@@ -31,11 +36,21 @@ CUSTOMIZATIONS:
 HISTORICAL REFERENCE (similar projects):
 {comparable_projects}
 
+IMPORTANT GUIDANCE:
+- Core banking and payment platform projects typically take 12-36 months with teams of 15-50+ people
+- Mobile banking apps: 6-18 months, 8-20 people
+- Payment gateways: 6-12 months, 5-15 people
+- Digital wallets: 9-18 months, 10-25 people
+- Regulatory compliance, UAT, and certification add significant time (typically 20-30% of dev time)
+- Multi-country deployments multiply effort by 1.3-1.8x per additional market
+- "Replace legacy system" objectives require extra migration effort (30-50% premium)
+- duration_weeks should reflect REALISTIC delivery, not just coding time
+
 Provide your estimate in this JSON format:
 {{
   "estimated_cost": <total cost in USD as number>,
   "effort_hours": <total effort hours as number>,
-  "duration_weeks": <estimated duration in weeks as number>,
+  "duration_weeks": <realistic end-to-end delivery duration in weeks>,
   "confidence_level": <"high"|"medium"|"low">,
   "breakdown": {{
     "hardware": <cost as number>,
@@ -44,8 +59,8 @@ Provide your estimate in this JSON format:
     "implementation": <cost as number>,
     "other": <cost as number>
   }},
-  "key_risk_factors": [<list of risk factor strings>],
-  "assumptions": [<list of assumption strings>]
+  "key_risk_factors": [<list of specific risk factor strings relevant to this project>],
+  "assumptions": [<list of key assumption strings>]
 }}"""
 
 # ============================================
@@ -161,10 +176,14 @@ def get_project_prediction_prompt(
     features: str,
     customizations: str,
     comparable_projects: str,
+    primary_objective: str = "not specified",
+    target_timeline: str = "not specified",
 ) -> str:
     """Build project prediction prompt."""
     return PROJECT_PREDICTION_PROMPT.format(
         project_type=project_type,
+        primary_objective=primary_objective,
+        target_timeline=target_timeline,
         volume_cards=volume_cards,
         volume_countries=volume_countries,
         volume_transactions=volume_transactions,

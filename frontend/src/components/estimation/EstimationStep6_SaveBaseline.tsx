@@ -154,14 +154,14 @@ export default function EstimationStep6_SaveBaseline({
         <div className="flex justify-center gap-3">
           <button
             type="button"
-            onClick={() => navigate(`/projects/${projectId}`)}
+            onClick={() => navigate(`${window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank'}/projects/${projectId}`)}
             className="px-6 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
           >
             Back to Project
           </button>
           <button
             type="button"
-            onClick={() => navigate(`/projects/${projectId}?tab=baselines`)}
+            onClick={() => navigate(`${window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank'}/projects/${projectId}`)}
             className="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50"
           >
             View Baseline

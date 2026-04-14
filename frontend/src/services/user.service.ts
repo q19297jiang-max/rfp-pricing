@@ -13,10 +13,15 @@ export const userService = {
   },
 
   /**
-   * Get all supplier / sales users for RFP invitation lists
+   * Get all supplier / vendor users for RFP invitation lists.
+   * Returns users with role 'sales' (standard vendor) AND 'admin' (vendor super-user).
    */
   async getSuppliers(): Promise<User[]> {
-    return userService.getUsers(0, 100, 'sales');
+    const [salesUsers, adminUsers] = await Promise.all([
+      userService.getUsers(0, 100, 'sales'),
+      userService.getUsers(0, 100, 'admin'),
+    ]);
+    return [...salesUsers, ...adminUsers];
   },
 
   /**

@@ -49,10 +49,13 @@ async def get_dashboard_stats(
             detail="Not enough permissions",
         )
 
+    # Roles with full visibility across all projects (not scoped to owner/assignee)
+    full_visibility_roles = {"admin", "bank_admin"}
+
     # Base query for projects with user filtering
     projects_query = db.query(Project)
 
-    if current_user_role != "admin":
+    if current_user_role not in full_visibility_roles:
         projects_query = projects_query.filter(
             (Project.owner_id == current_user_id) |
             (Project.assigned_to == current_user_id)
@@ -69,7 +72,7 @@ async def get_dashboard_stats(
     ).filter(Project.status != ProjectStatusEnum.ARCHIVED).count()
 
     # For quotations and win rate, we need to get all relevant project IDs first
-    if current_user_role == "admin":
+    if current_user_role in full_visibility_roles:
         relevant_project_ids = None  # No filtering needed
     else:
         # Get project IDs owned or assigned to the user

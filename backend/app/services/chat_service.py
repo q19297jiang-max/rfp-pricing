@@ -165,6 +165,30 @@ class ChatService:
             return direct.group(1).strip()
         return None
 
+    # Common English compound words / technical terms that look like SKU patterns
+    # but are NOT product SKUs. Filtered out in _extract_sku_mentions.
+    _SKU_STOPWORDS = frozenset({
+        "high-availability", "high-performance", "high-throughput",
+        "low-latency", "low-cost", "low-power",
+        "real-time", "near-real-time", "near-realtime",
+        "on-demand", "on-premise", "on-premises",
+        "end-to-end", "end-user",
+        "cross-region", "multi-region", "multi-cloud", "multi-az",
+        "auto-scaling", "auto-failover",
+        "long-term", "short-term",
+        "cost-effective", "cost-efficient",
+        "best-effort",
+        "aws-cost-expert", "cloud-pricing",
+        # AWS/Azure/GCP regions
+        "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+        "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1",
+        "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2",
+        "ap-south-1", "sa-east-1", "ca-central-1",
+        "eastus", "eastus2", "westus", "westus2", "westeurope", "northeurope",
+        "southeastasia", "eastasia",
+        "us-central1", "europe-west1", "asia-east1", "asia-southeast1",
+    })
+
     def _extract_sku_mentions(self, message: str) -> List[str]:
         mentions: List[str] = []
 
@@ -174,11 +198,21 @@ class ChatService:
             if candidate:
                 mentions.append(candidate)
 
+        # Only match tokenized patterns that look like real product SKUs:
+        # must contain at least one digit OR be explicitly prefixed with "sku"
         tokenized = re.findall(r"\b[A-Za-z]{2,}[A-Za-z0-9]*[-_][A-Za-z0-9._-]*\b", message)
         for sku in tokenized:
             candidate = sku.strip()
-            if candidate:
-                mentions.append(candidate)
+            if not candidate:
+                continue
+            # Skip common English compound words
+            if candidate.lower() in self._SKU_STOPWORDS:
+                continue
+            # Only treat hyphenated/underscored tokens as SKUs if they contain a digit
+            # (real SKUs almost always have digits: t3.medium, EC2-001, CARD-PRE-001, etc.)
+            if not any(ch.isdigit() for ch in candidate):
+                continue
+            mentions.append(candidate)
 
         normalized: List[str] = []
         seen = set()
@@ -404,7 +438,7 @@ class ChatService:
         return str(self._runtime_value("CHAT_AGENT_ENGINE", "deterministic")).lower() == "llm"
 
     def _effective_llm_provider(self) -> str:
-        provider = str(self._runtime_value("CHAT_AGENT_LLM_PROVIDER", "bedrock")).strip().lower()
+        provider = str(self._runtime_value("CHAT_AGENT_LLM_PROVIDER", "openai")).strip().lower()
         chat_mode = str(self._runtime_value("CHAT_MODE", settings.CHAT_MODE)).strip().lower()
         ollama_base = str(self._runtime_value("OLLAMA_BASE_URL", "")).strip()
         ollama_model = str(self._runtime_value("OLLAMA_MODEL", "")).strip()
@@ -576,6 +610,45 @@ class ChatService:
             logger.warning("Ollama planner call failed: %s", exc)
             return None
 
+    def _invoke_openai_planner(self, prompt: str) -> Optional[str]:
+        """Call an OpenAI-compatible /v1/chat/completions endpoint (e.g. local proxy)."""
+        try:
+            base_url = str(self._runtime_value("OLLAMA_BASE_URL", "http://localhost:4141")).rstrip("/")
+            model_name = str(self._runtime_value("OLLAMA_MODEL", settings.OLLAMA_MODEL))
+            temperature = float(self._runtime_value("CHAT_AGENT_LLM_TEMPERATURE", settings.CHAT_AGENT_LLM_TEMPERATURE))
+            max_tokens = int(self._runtime_value("CHAT_AGENT_LLM_MAX_TOKENS", settings.CHAT_AGENT_LLM_MAX_TOKENS))
+            timeout_seconds = 180
+
+            endpoint = f"{base_url}/v1/chat/completions"
+            payload: Dict[str, Any] = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": False,
+            }
+
+            req = urllib_request.Request(
+                endpoint,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib_request.urlopen(req, timeout=timeout_seconds) as resp:
+                body = resp.read().decode("utf-8")
+
+            parsed = json.loads(body)
+            choices = parsed.get("choices") if isinstance(parsed, dict) else None
+            if choices and isinstance(choices, list):
+                content = (choices[0].get("message") or {}).get("content") or ""
+                text = str(content).strip()
+                if text:
+                    return text
+            return None
+        except Exception as exc:
+            logger.warning("OpenAI-compatible planner call failed: %s", exc)
+            return None
+
     def _invoke_llm_prompt(self, prompt: str, *, think: bool = False) -> Optional[str]:
         provider = self._effective_llm_provider()
 
@@ -583,6 +656,8 @@ class ChatService:
             return self._invoke_bedrock_planner(prompt)
         if provider == "ollama":
             return self._invoke_ollama_planner(prompt, think=think)
+        if provider == "openai":
+            return self._invoke_openai_planner(prompt)
         return None
 
     def _effective_local_skill_policy(self, *, forced_skill: bool) -> str:
@@ -667,7 +742,7 @@ class ChatService:
         if not self._llm_agent_enabled():
             return None
         provider = self._effective_llm_provider()
-        if provider not in {"bedrock", "ollama"}:
+        if provider not in {"bedrock", "ollama", "openai"}:
             return None
 
         catalog_skus = self._active_catalog_skus(db)
@@ -1084,14 +1159,138 @@ class ChatService:
             "confidence": confidence,
         }
 
-    def _run_pricing_agent(
+    async def _call_skill_for_estimation(
+        self,
+        *,
+        project_id: int,
+        user_id: int,
+        message: str,
+        registry: Dict[str, str],
+        db: Optional[Session],
+        trace: List[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Try cost-specialist skills as tier-2 fallback for pricing queries.
+
+        Tries aws-cost-expert first, then cloud-pricing, then any remaining skill.
+        Returns the skill response if successful, None if all skills fail or are absent.
+        """
+        preferred = ["aws-cost-expert", "cloud-pricing"]
+        # For multi-cloud queries prefer cloud-pricing
+        lowered_msg = (message or "").lower()
+        if any(p in lowered_msg for p in ("azure", "gcp", "google cloud", "multi-cloud", "compare", "vs azure", "vs gcp")):
+            preferred = ["cloud-pricing", "aws-cost-expert"]
+        candidates = [a for a in preferred if a in registry]
+        # Append any other skills not already tried
+        for alias in sorted(registry.keys()):
+            if alias not in candidates:
+                candidates.append(alias)
+
+        for alias in candidates:
+            trace.append(f"skill_fallback:attempt:{alias}")
+            try:
+                module_path = registry[alias]
+                module = __import__(module_path, fromlist=["*"])
+                if not hasattr(module, "chat") or not callable(module.chat):
+                    continue
+
+                chat_fn = getattr(module, "chat")
+                signature = inspect.signature(chat_fn)
+                params = signature.parameters
+                if "db" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    result = chat_fn(project_id, user_id, message, db=db)
+                else:
+                    result = chat_fn(project_id, user_id, message)
+
+                if inspect.isawaitable(result):
+                    result = await result
+
+                if isinstance(result, dict):
+                    response_text = str(result.get("response") or "").strip()
+                else:
+                    response_text = str(result).strip()
+
+                if not response_text:
+                    trace.append(f"skill_fallback:empty_response:{alias}")
+                    continue
+
+                trace.append(f"skill_fallback:hit:{alias}")
+                payload = result if isinstance(result, dict) else {"response": response_text}
+                payload["skill_invoked"] = True
+                payload["skill_alias"] = alias
+                payload["skill_module"] = module_path
+                payload.setdefault("fallback_used", True)
+                payload.setdefault("confidence", "medium")
+                return payload
+
+            except Exception as exc:
+                trace.append(f"skill_fallback:error:{alias}:{exc}")
+                continue
+
+        trace.append("skill_fallback:all_failed")
+        return None
+
+    def _llm_knowledge_base_estimation(
+        self,
+        *,
+        project_id: int,
+        user_id: int,
+        message: str,
+        trace: List[str],
+    ) -> Dict[str, Any]:
+        """Tier-3 fallback: LLM provides high-level estimation from its own knowledge base."""
+        trace.append("llm_kb_estimation:attempt")
+        prompt = (
+            "You are an enterprise pricing consultant with broad knowledge of technology product costs.\n"
+            "The user is asking a cost estimation question. No SKU catalog match was found and no specialist skill\n"
+            "could provide exact figures. Provide a high-level estimation based on your knowledge.\n"
+            "Rules:\n"
+            "1) Clearly state this is an AI-based estimate, not a catalog price.\n"
+            "2) Give reasonable ballpark ranges with the key assumptions stated.\n"
+            "3) List what additional information would sharpen the estimate.\n"
+            "4) If the question is about bank card issuance / RFP / payment systems, apply domain knowledge.\n"
+            "5) Be concise and structured.\n"
+            f"User question: {message}"
+        )
+
+        text = self._invoke_llm_prompt(prompt, think=False)
+        if text:
+            trace.append("llm_kb_estimation:success")
+            return {
+                "response": f"[AI Estimation — knowledge base only, not from catalog]\n\n{text}",
+                "project_id": project_id,
+                "user_id": user_id,
+                "fallback_used": True,
+                "confidence": "low",
+                "llm_used": True,
+                "llm_provider": self._effective_llm_provider() or "unknown",
+                "estimation_source": "llm_knowledge_base",
+            }
+
+        trace.append("llm_kb_estimation:llm_unavailable")
+        return {
+            "response": (
+                "I could not find pricing in the catalog or uploaded documents, "
+                "and the specialist skills and AI estimation are currently unavailable. "
+                "Please provide an exact SKU or upload a file containing the unit price table."
+            ),
+            "project_id": project_id,
+            "user_id": user_id,
+            "sources": [],
+            "fallback_used": True,
+            "confidence": "low",
+        }
+
+    async def _run_pricing_agent(
         self,
         *,
         db: Session,
         project_id: int,
+        user_id: int,
         message: str,
         trace: List[str],
+        registry: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
+        registry = registry or {}
         default_quantity = self._extract_quantity(message)
         trace.append(
             f"planner:default_quantity:{self._format_decimal(default_quantity, places=0) if default_quantity == default_quantity.to_integral_value() else self._format_decimal(default_quantity)}"
@@ -1151,32 +1350,69 @@ class ChatService:
                     trace.append(f"tool:document_lookup:resolved={len(resolved_lines)}")
                     trace.append(f"tool:document_lookup:unresolved_non_sku={len(unresolved_non_sku_requests)}")
 
-                if not resolved_lines:
-                    trace.append("pricing_response:no_grounded_match")
+                if resolved_lines:
+                    return self._synthesize_pricing_agent_response(
+                        lines=resolved_lines,
+                        unresolved_skus=[],
+                        unresolved_non_sku_requests=unresolved_non_sku_requests,
+                    )
 
-                return self._synthesize_pricing_agent_response(
-                    lines=resolved_lines,
-                    unresolved_skus=[],
-                    unresolved_non_sku_requests=unresolved_non_sku_requests,
+                # Tier-2: no grounded match — try specialist skills
+                trace.append("pricing_response:no_grounded_match:tier2_skill_attempt")
+                skill_result = await self._call_skill_for_estimation(
+                    project_id=project_id,
+                    user_id=user_id,
+                    message=message,
+                    registry=registry,
+                    db=db,
+                    trace=trace,
+                )
+                if skill_result:
+                    return skill_result
+
+                # Tier-3: LLM knowledge-base estimation
+                return self._llm_knowledge_base_estimation(
+                    project_id=project_id,
+                    user_id=user_id,
+                    message=message,
+                    trace=trace,
                 )
 
+            # Tier-1: catalog lookup
             catalog_result = self._lookup_catalog_pricing(db, message, default_quantity)
             if catalog_result:
                 trace.append("catalog_lookup:hit")
                 return catalog_result
 
             trace.append("catalog_lookup:miss")
+
+            # Tier-1b: document lookup
             doc_result = self._lookup_document_pricing(db, project_id, message, default_quantity)
             if doc_result:
                 trace.append("document_lookup:hit")
                 return doc_result
 
             trace.append("document_lookup:miss")
-            trace.append("pricing_response:no_grounded_match")
-            return self._synthesize_pricing_agent_response(
-                lines=[],
-                unresolved_skus=[],
-                unresolved_non_sku_requests=[],
+
+            # Tier-2: specialist skills
+            trace.append("pricing_response:no_grounded_match:tier2_skill_attempt")
+            skill_result = await self._call_skill_for_estimation(
+                project_id=project_id,
+                user_id=user_id,
+                message=message,
+                registry=registry,
+                db=db,
+                trace=trace,
+            )
+            if skill_result:
+                return skill_result
+
+            # Tier-3: LLM knowledge-base estimation
+            return self._llm_knowledge_base_estimation(
+                project_id=project_id,
+                user_id=user_id,
+                message=message,
+                trace=trace,
             )
 
         trace.append(f"planner:explicit_items:{len(requested_items)}")
@@ -1207,13 +1443,32 @@ class ChatService:
             trace.append(f"tool:document_lookup:resolved={len(resolved_lines)}")
             trace.append(f"tool:document_lookup:unresolved={len(unresolved_skus)}")
 
-        if not resolved_lines:
-            trace.append("pricing_response:no_grounded_match")
+        if resolved_lines:
+            return self._synthesize_pricing_agent_response(
+                lines=resolved_lines,
+                unresolved_skus=unresolved_skus,
+                unresolved_non_sku_requests=unresolved_non_sku_requests,
+            )
 
-        return self._synthesize_pricing_agent_response(
-            lines=resolved_lines,
-            unresolved_skus=unresolved_skus,
-            unresolved_non_sku_requests=unresolved_non_sku_requests,
+        # Tier-2: no grounded catalog/doc match — try specialist skills
+        trace.append("pricing_response:no_grounded_match:tier2_skill_attempt")
+        skill_result = await self._call_skill_for_estimation(
+            project_id=project_id,
+            user_id=user_id,
+            message=message,
+            registry=registry,
+            db=db,
+            trace=trace,
+        )
+        if skill_result:
+            return skill_result
+
+        # Tier-3: LLM knowledge-base estimation
+        return self._llm_knowledge_base_estimation(
+            project_id=project_id,
+            user_id=user_id,
+            message=message,
+            trace=trace,
         )
 
     def _build_catalog_response(self, item: PricingItem, quantity: Decimal) -> Dict[str, Any]:
@@ -1611,6 +1866,36 @@ class ChatService:
             "confidence": "low",
         }
 
+    def _invoke_skill_by_alias(
+        self,
+        *,
+        alias: str,
+        module_path: str,
+        project_id: int,
+        user_id: int,
+        message: str,
+        db: Optional[Session] = None,
+    ) -> Any:
+        """Directly invoke a skill module by its resolved alias and module path.
+
+        Unlike _call_local_skill, this bypasses message parsing and goes straight
+        to the module's chat() function with the clean user message.
+        """
+        try:
+            module = __import__(module_path, fromlist=["*"])
+        except ImportError as exc:
+            raise NotImplementedError(f"couldn't import skill {module_path}: {exc}")
+
+        if not hasattr(module, "chat") or not callable(module.chat):
+            raise NotImplementedError(f"skill {module_path} has no callable chat()")
+
+        chat_fn = getattr(module, "chat")
+        sig = inspect.signature(chat_fn)
+        params = sig.parameters
+        if "db" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return chat_fn(project_id, user_id, message, db=db)
+        return chat_fn(project_id, user_id, message)
+
     def _call_local_skill(
         self,
         project_id: int,
@@ -1800,13 +2085,15 @@ class ChatService:
             candidate_lines.append(f"- {alias}: {descriptions.get(alias) or ''}")
 
         prompt = (
-            "You are a routing planner for an assistant agent.\n"
+            "You are a routing planner for an assistant agent in a bank card issuing RFP platform.\n"
             "Choose route from exactly one of: common, skill, sku.\n"
             "Rules:\n"
-            "1) Use sku for pricing/SKU/cost/quote requests.\n"
-            "2) Use skill when request clearly needs a specialized skill execution.\n"
-            "3) Use common for normal Q&A and general chat.\n"
+            "1) Use sku when the user references an explicit SKU code OR asks for a price of a specific catalog item (e.g. 'price of SKU-001', 'how much is CARD-PRE-001', 'cost of man-day', 'price per card').\n"
+            "2) Use skill ONLY when the user asks specifically about cloud infrastructure costs (AWS/Azure/GCP/EC2/RDS/Lambda/VM/serverless/cloud storage) that require specialist cloud pricing knowledge.\n"
+            "3) Use common for general Q&A, how-to, process questions, and anything not covered by rules 1-2.\n"
             "4) If forced_skill_alias is present, route must be skill and skill_alias must equal it.\n"
+            "5) When routing to skill, pick the most relevant alias from available_skills. For AWS cost questions prefer aws-cost-expert. For multi-cloud prefer cloud-pricing.\n"
+            "6) Do NOT route to skill for non-cloud pricing questions — use sku for catalog/item price lookups.\n"
             "Output strict JSON only:\n"
             "{\"route\":\"common|skill|sku\",\"skill_alias\":\"<alias-or-null>\",\"reason\":\"<short>\"}\n"
             f"forced_skill_alias={forced_skill_alias or 'null'}\n"
@@ -1863,8 +2150,46 @@ class ChatService:
                 selected_skill_alias=forced_skill_alias if forced_skill_alias in registry else None,
             )
 
-        if self._is_sku_query(message):
-            return AgentDecision(route="sku", reason="sku_or_pricing_query")
+        # If the message explicitly mentions a SKU code (e.g. "SKU-001", "CARD-PRE-001"),
+        # route to sku path for catalog lookup first.
+        if self._extract_sku_mentions(message):
+            return AgentDecision(route="sku", reason="explicit_sku_mention")
+
+        # For cost estimation / cloud pricing questions without explicit SKUs,
+        # try skill routing before falling back to raw catalog lookup.
+        if self._is_pricing_question(message):
+            # Prefer cost-specialist skills for cloud/infrastructure cost questions
+            cloud_keywords = ("aws", "azure", "gcp", "google cloud", "ec2", "vm", "instance",
+                              "cloud", "server", "compute", "rds", "lambda", "s3")
+            is_cloud_cost = any(kw in message.lower() for kw in cloud_keywords)
+
+            if is_cloud_cost:
+                # Pick the best skill for the job
+                # For multi-cloud comparisons prefer cloud-pricing; for AWS-only prefer aws-cost-expert
+                lowered_msg = message.lower()
+                multi_cloud_hint = any(p in lowered_msg for p in ("azure", "gcp", "google cloud", "compare", "vs azure", "vs gcp", "multi-cloud"))
+                if multi_cloud_hint:
+                    preferred_aliases = ["cloud-pricing", "aws-cost-expert"]
+                else:
+                    preferred_aliases = ["aws-cost-expert", "cloud-pricing"]
+                for preferred in preferred_aliases:
+                    if preferred in registry:
+                        return AgentDecision(
+                            route="skill",
+                            reason="cloud_cost_estimation_skill",
+                            selected_skill_alias=preferred,
+                        )
+                # Try LLM skill routing as fallback
+                selected = self._llm_route_skill_alias(message, registry)
+                if selected:
+                    return AgentDecision(
+                        route="skill",
+                        reason="cloud_cost_llm_skill_selection",
+                        selected_skill_alias=selected,
+                    )
+
+            # Non-cloud pricing question — try catalog (sku) route
+            return AgentDecision(route="sku", reason="pricing_query_catalog_lookup")
 
         if self._is_skill_intent_hint(message):
             selected = self._llm_route_skill_alias(message, registry)
@@ -2054,11 +2379,13 @@ class ChatService:
 
         if decision.route == "sku" and db is not None:
             trace.append("agent:sku_orchestrator:start")
-            pricing_result = self._run_pricing_agent(
+            pricing_result = await self._run_pricing_agent(
                 db=db,
                 project_id=project_id,
+                user_id=user_id,
                 message=routed_message,
                 trace=trace,
+                registry=skill_registry,
             )
             pricing_result["project_id"] = project_id
             pricing_result["user_id"] = user_id
@@ -2083,11 +2410,23 @@ class ChatService:
                     trace=trace,
                 )
 
-            skill_message = message if forced_skill_alias else f"/skill {alias} {routed_message}".strip()
+            # Use routed_message (stripped of /skill prefix) as the skill payload.
+            # When the alias was auto-selected by the LLM/heuristic (not explicitly
+            # typed by the user), routed_message already contains the clean user query.
+            # When it was forced via "/skill <alias> <msg>", routed_message is the
+            # part after the alias.
+            skill_input_message = routed_message
             trace.append(f"local_skill:selected_alias:{alias}")
 
             try:
-                local_result = self._call_local_skill(project_id, user_id, skill_message, db=db)
+                local_result = self._invoke_skill_by_alias(
+                    alias=alias,
+                    module_path=skill_registry[alias],
+                    project_id=project_id,
+                    user_id=user_id,
+                    message=skill_input_message,
+                    db=db,
+                )
                 if inspect.isawaitable(local_result):
                     local_result = await local_result
 

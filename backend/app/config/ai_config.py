@@ -6,10 +6,10 @@ from typing import Optional
 class AISettings(BaseSettings):
     """AI service configuration using local omlx inference."""
 
-    # LLM API configuration (omlx - OpenAI-compatible local inference)
-    base_url: str = "http://127.0.0.1:8000/v1"
-    api_key: str = "omlx-39du2uis9ds9q8iq"
-    model: str = "omlx"
+    # LLM API configuration — OpenAI-compatible proxy
+    base_url: str = "http://localhost:4141/v1"
+    api_key: str = "not-required"
+    model: str = "gpt-4o"
     request_timeout: int = 60  # seconds
 
     # AI feature flags

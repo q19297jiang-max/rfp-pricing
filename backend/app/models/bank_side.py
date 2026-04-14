@@ -77,8 +77,10 @@ class ProjectBaseline(Base):
     estimated_duration_weeks = Column(Integer)
 
     # Metadata
-    confidence_level = Column(Enum(ConfidenceLevelEnum))
-    estimation_method = Column(Enum(EstimationMethodEnum))
+    # Use plain String instead of SQLAlchemy Enum to avoid SQLite value-lookup
+    # failures when the DB contains uppercase enum names vs lowercase values.
+    confidence_level = Column(String(20))  # 'high', 'medium', 'low'
+    estimation_method = Column(String(20))  # 'ai_predicted', 'manual', 'hybrid'
     breakdown = Column(JSON)  # {"hardware": X, "software": Y, ...}
 
     # Comparison reference
@@ -104,11 +106,13 @@ class ProjectBaseline(Base):
     change_request_details = Column(Text)
 
     # Additional notes
+    methodology = Column(String(50))  # free-form methodology description
     notes = Column(Text)
 
     # Creation tracking
     created_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
     # Legacy fields (deprecated - kept for backward compatibility)
     # Use technical_approver_id and executive_approver_id instead

@@ -3,7 +3,7 @@ export interface User {
   id: number;
   username: string;
   email: string;
-  role: 'admin' | 'sales' | 'bank_user' | 'bank_executive' | 'finance' | 'architect';
+  role: 'admin' | 'sales' | 'bank_user' | 'bank_executive' | 'finance' | 'architect' | 'bank_admin';
   is_active: boolean;
   created_at: string;
 }
@@ -175,8 +175,17 @@ export interface Project {
   owner_id: number;
   assigned_to?: number;
   deadline?: string;
+  // Dual-portal fields
+  side?: 'bank' | 'vendor';
+  rfp_project_id?: number;
+  vendor_user_id?: number;
   created_at: string;
   updated_at?: string;
+  // Workflow state fields — used by dashboard stage calculation
+  rfp_status?: string;
+  workflow_state?: string;
+  // Approval stage of the latest baseline: 'technical' | 'executive' | 'approved' | 'rejected' | 'changes_requested' | null
+  baseline_stage?: string | null;
 }
 
 export interface ProjectCreate {
@@ -448,5 +457,60 @@ export interface FinanceIntelligenceExecutiveBrief {
     trend_tail: FinanceIntelligenceTrendPoint[];
     top_segments: FinanceIntelligenceSegmentItem[];
     key_alerts: FinanceIntelligenceAlert[];
+  };
+}
+
+// Vendor Portal Types
+export interface VendorBankProject {
+  id: number;
+  project_code?: string;
+  name: string;
+  customer_name: string;
+  region?: string;
+  rfp_deadline?: string;
+  rfp_status?: string;
+  card_volume_forecast_5y: number;
+  transaction_volume_forecast_5y: number;
+}
+
+export interface VendorInvitation {
+  id: number;
+  project_id: number;
+  supplier_id: number;
+  status: 'pending' | 'sent' | 'viewed' | 'accepted' | 'declined' | 'responded';
+  message?: string;
+  sent_at?: string;
+  viewed_at?: string;
+  responded_at?: string;
+  created_at?: string;
+  bank_project?: VendorBankProject;
+  rfp_draft?: {
+    title?: string;
+    cover_letter?: string;
+    requirements_summary?: string;
+    scope_of_work?: string;
+    technical_requirements?: string;
+    compliance_requirements?: string;
+    pricing_requirements?: string;
+    evaluation_criteria?: string;
+    timeline?: string;
+    terms_and_conditions?: string;
+  } | null;
+  vendor_project_id?: number | null;
+}
+
+export interface VendorBidStatus {
+  invitations: {
+    open: number;
+    accepted: number;
+    declined: number;
+    total: number;
+  };
+  bids: {
+    draft: number;
+    submitted: number;
+    won: number;
+    lost: number;
+    total: number;
   };
 }

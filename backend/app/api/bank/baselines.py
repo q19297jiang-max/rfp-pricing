@@ -13,8 +13,9 @@ from ...core.auth import get_current_user
 from ...models import User, Project
 from ...models.bank_side import ApprovalStageEnum, ProjectBaseline
 from ...services.baseline_service import baseline_service
-from ...services.state_machine_service import StateMachineService
+from ...services.state_machine_service import StateMachineService, StateTransitionError
 from ...services.notification_service import NotificationService, notification_service
+from .deps import require_bank_role
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ def _baseline_cost(baseline) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-router = APIRouter(prefix="/bank/baselines", tags=["bank-baselines"])
+router = APIRouter(prefix="/bank/baselines", tags=["bank-baselines"], dependencies=[Depends(require_bank_role)])
 
 
 # ============================================
@@ -117,7 +118,7 @@ def create_baseline(
             "approval_status": baseline.approval_status,
             "created_at": baseline.created_at.isoformat() if baseline.created_at else None,
         }
-    except ValueError as e:
+    except (ValueError, StateTransitionError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
@@ -277,7 +278,7 @@ def submit_baseline_for_approval(
             "approval_stage": baseline.approval_stage,
             "approval_status": baseline.approval_status,
         }
-    except ValueError as e:
+    except (ValueError, StateTransitionError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))

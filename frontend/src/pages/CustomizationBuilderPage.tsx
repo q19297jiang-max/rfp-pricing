@@ -14,7 +14,7 @@ export default function CustomizationBuilderPage() {
 
   useEffect(() => {
     if (id) {
-      navigate(`/projects/${id}/estimate`, { replace: true });
+      navigate(`/bank/projects/${id}/estimate`, { replace: true });
     }
   }, [id, navigate]);
 
@@ -30,7 +30,7 @@ export default function CustomizationBuilderPage() {
           You can manage customizations in Step 4 of the estimation workflow.
         </p>
         <button
-          onClick={() => id && navigate(`/projects/${id}/estimate`)}
+          onClick={() => id && navigate(`/bank/projects/${id}/estimate`)}
           className="inline-flex items-center gap-2 px-6 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700"
         >
           Go to Estimation Wizard

@@ -64,6 +64,18 @@ export default function EstimationWizard({ onComplete, onCancel }: EstimationWiz
       try {
         const projectData = await projectsService.getProject(parseInt(id));
         setProject(projectData);
+        // Pre-populate volume metrics from project-level forecast data so the
+        // user is not asked to re-enter numbers they already provided at creation.
+        const cv5y = projectData.card_volume_forecast_5y ?? 0;
+        const tv5y = projectData.transaction_volume_forecast_5y ?? 0;
+        setData(prev => ({
+          ...prev,
+          volumeMetrics: {
+            ...prev.volumeMetrics,
+            cards: cv5y > 0 ? String(cv5y) : prev.volumeMetrics.cards,
+            transactions: tv5y > 0 ? String(tv5y) : prev.volumeMetrics.transactions,
+          },
+        }));
       } catch (err) {
         console.error('Failed to fetch project:', err);
       } finally {
@@ -123,9 +135,11 @@ export default function EstimationWizard({ onComplete, onCancel }: EstimationWiz
   const handleComplete = useCallback(async (baselineId: number) => {
     if (onComplete) {
       onComplete(baselineId);
+      return;
     }
-    // Navigate back to project detail
-    navigate(`/projects/${id}`);
+    // Fallback: derive portal prefix from current URL
+    const prefix = window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank';
+    navigate(`${prefix}/projects/${id}`);
   }, [id, onComplete, navigate]);
 
   if (loading) {
@@ -141,7 +155,7 @@ export default function EstimationWizard({ onComplete, onCancel }: EstimationWiz
       {/* Header */}
       <div className="mb-8">
         <button
-          onClick={() => onCancel ? onCancel() : navigate(`/projects/${id}`)}
+          onClick={() => onCancel ? onCancel() : navigate(`${window.location.pathname.startsWith('/vendor') ? '/vendor' : '/bank'}/projects/${id}`)}
           className="flex items-center text-gray-600 hover:text-gray-900 mb-4"
         >
           <ArrowLeft className="h-4 w-4 mr-2" />
@@ -210,6 +224,7 @@ export default function EstimationWizard({ onComplete, onCancel }: EstimationWiz
         {currentStep === 2 && (
           <EstimationStep2_VolumeMetrics
             data={data}
+            project={project}
             onUpdate={updateData}
             onNext={handleNext}
             onBack={handleBack}
@@ -236,7 +251,7 @@ export default function EstimationWizard({ onComplete, onCancel }: EstimationWiz
             data={data}
             prediction={prediction}
             predicting={predicting}
-            onPredict={predict}
+            onPredict={() => predict(data)}
             onNext={handleNext}
             onBack={handleBack}
           />

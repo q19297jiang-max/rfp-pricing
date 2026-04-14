@@ -20,7 +20,7 @@ interface ReviewEstimateProps {
   };
   prediction: any;
   predicting: boolean;
-  onPredict: () => void;
+  onPredict: (data?: any) => void;
   onNext: () => void;
   onBack: () => void;
 }
@@ -121,7 +121,7 @@ export default function EstimationStep5_ReviewEstimate({
   // Trigger prediction on mount if not already done
   useEffect(() => {
     if (!prediction && !predicting) {
-      onPredict();
+      onPredict(data);
     }
   }, []);
 
@@ -243,7 +243,7 @@ export default function EstimationStep5_ReviewEstimate({
         </div>
         <button
           type="button"
-          onClick={onPredict}
+          onClick={() => onPredict(data)}
           disabled={predicting}
           className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
         >

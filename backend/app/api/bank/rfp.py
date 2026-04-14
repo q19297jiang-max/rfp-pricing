@@ -10,10 +10,11 @@ from datetime import datetime
 
 from ...core.database import get_db
 from ...core.auth import get_current_user
-from ...models import User, Project
+from ...models import User, Project, RoleEnum
 from ...models.bank_side import RfpInvitation, RfpDocument, RfpDraft
 from ...services.state_machine_service import StateMachineService, ProjectState
 from ...services.notification_service import notification_service
+from .deps import BANK_ROLES, VENDOR_ROLES, require_bank_role
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def _fire(coro) -> None:
         except Exception as exc:
             logger.warning("Notification dispatch error: %s", exc)
 
-router = APIRouter(prefix="/bank/rfp", tags=["bank-rfp"])
+router = APIRouter(prefix="/bank/rfp", tags=["bank-rfp"], dependencies=[Depends(require_bank_role)])
 
 
 # ============================================
@@ -477,3 +478,82 @@ def close_rfp(
         "project_id": project.id,
         "rfp_status": project.rfp_status,
     }
+
+
+# ============================================
+# Vendor-project auto-create (called by vendor side)
+# ============================================
+
+@router.post("/project/{project_id}/vendor-project", response_model=dict, status_code=status.HTTP_201_CREATED)
+def create_vendor_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Auto-create a vendor-side project copy linked to a bank project.
+
+    Called when a vendor accepts or starts working on an RFP invitation.
+    Idempotent — returns the existing vendor project if one already exists
+    for this (bank_project, vendor_user) pair.
+
+    Accessible by: sales, architect, admin.
+    """
+    if current_user.role not in (VENDOR_ROLES | {RoleEnum.ADMIN}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vendor role required (sales, architect, or admin)",
+        )
+
+    bank_project = db.query(Project).filter(Project.id == project_id).first()
+    if not bank_project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bank project not found")
+    if bank_project.side != "bank":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target project is not a bank project")
+
+    # Idempotency check — reuse existing vendor project for this user
+    existing = db.query(Project).filter(
+        Project.rfp_project_id == project_id,
+        Project.vendor_user_id == current_user.id,
+        Project.side == "vendor",
+    ).first()
+    if existing:
+        return {"vendor_project_id": existing.id, "created": False}
+
+    # Verify the vendor has an invitation
+    invitation = db.query(RfpInvitation).filter(
+        RfpInvitation.project_id == project_id,
+        RfpInvitation.supplier_id == current_user.id,
+    ).first()
+    if not invitation:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No RFP invitation found for this user and project",
+        )
+
+    # Mark invitation as accepted
+    if invitation.status not in ("accepted", "responded"):
+        invitation.status = "accepted"
+        invitation.responded_at = datetime.utcnow()
+        db.add(invitation)
+
+    # Create the vendor project copy
+    vendor_project = Project(
+        name=bank_project.name,
+        customer_name=bank_project.customer_name,
+        region=bank_project.region,
+        opportunity_type=bank_project.opportunity_type,
+        rfp_pricing_model=bank_project.rfp_pricing_model,
+        card_volume_forecast_5y=bank_project.card_volume_forecast_5y,
+        card_volume_forecast_10y=bank_project.card_volume_forecast_10y,
+        transaction_volume_forecast_5y=bank_project.transaction_volume_forecast_5y,
+        transaction_volume_forecast_10y=bank_project.transaction_volume_forecast_10y,
+        side="vendor",
+        rfp_project_id=project_id,
+        vendor_user_id=current_user.id,
+        owner_id=current_user.id,
+    )
+    db.add(vendor_project)
+    db.commit()
+    db.refresh(vendor_project)
+
+    return {"vendor_project_id": vendor_project.id, "created": True}
