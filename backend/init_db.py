@@ -1,5 +1,7 @@
 """Initialize database with sample data."""
+import os
 import sys
+import secrets
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import bcrypt
@@ -22,6 +24,15 @@ def get_password_hash(password: str) -> str:
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
 
 
+def _demo_password(env_var: str, username: str) -> str:
+    """Read demo password from env var, or generate + print a random one."""
+    pwd = os.environ.get(env_var, "")
+    if not pwd:
+        pwd = secrets.token_urlsafe(12)
+        print(f"  {username:<12} password (auto-generated): {pwd}  [set {env_var} to fix this]")
+    return pwd
+
+
 def init_database():
     """Initialize database with sample data."""
     # Create database engine
@@ -36,18 +47,19 @@ def init_database():
 
     try:
         # ── Users ────────────────────────────────────────────────────────────
+        print("\nDemo credentials:")
         # Bank side
         bank_admin_user = User(
             username='bank_admin',
             email='bank.admin@rfppricing.com',
-            hashed_password=get_password_hash('Admin123'),
+            hashed_password=get_password_hash(_demo_password('SEED_BANK_ADMIN_PASSWORD', 'bank_admin')),
             role=RoleEnum.BANK_ADMIN,
             is_active=True,
         )
         finance_user = User(
             username='finance',
             email='finance@rfppricing.com',
-            hashed_password=get_password_hash('Admin123'),
+            hashed_password=get_password_hash(_demo_password('SEED_FINANCE_PASSWORD', 'finance')),
             role=RoleEnum.FINANCE,
             is_active=True,
         )
@@ -55,21 +67,21 @@ def init_database():
         admin_user = User(
             username='admin',
             email='admin@rfppricing.com',
-            hashed_password=get_password_hash('Admin123'),
+            hashed_password=get_password_hash(_demo_password('SEED_ADMIN_PASSWORD', 'admin')),
             role=RoleEnum.ADMIN,
             is_active=True,
         )
         sales_user = User(
             username='sales',
             email='sales@rfppricing.com',
-            hashed_password=get_password_hash('Admin123'),
+            hashed_password=get_password_hash(_demo_password('SEED_SALES_PASSWORD', 'sales')),
             role=RoleEnum.SALES,
             is_active=True,
         )
         db.add_all([bank_admin_user, finance_user, admin_user, sales_user])
         db.flush()
 
-        print(f"✓ Created users: {bank_admin_user.username} (bank), {finance_user.username} (bank), {admin_user.username} (vendor), {sales_user.username} (vendor)")
+        print(f"\n✓ Created users: {bank_admin_user.username} (bank), {finance_user.username} (bank), {admin_user.username} (vendor), {sales_user.username} (vendor)")
 
         # ── Pricing categories ────────────────────────────────────────────────
         hardware_cat = PricingCategory(name='Hardware', level=0)
@@ -379,13 +391,9 @@ def init_database():
 
         db.commit()
         print("\n✓ Database initialization complete!")
-        print("\nDemo credentials:")
-        print("  ── Bank portal ──────────────────────────────")
-        print("  bank_admin / Admin123   (bank super-user)")
-        print("  finance    / Admin123   (finance reviewer)")
-        print("  ── Vendor portal ────────────────────────────")
-        print("  admin      / Admin123   (vendor super-user)")
-        print("  sales      / Admin123   (standard vendor)")
+        print("\nSet these env vars to control seed passwords:")
+        print("  SEED_BANK_ADMIN_PASSWORD, SEED_FINANCE_PASSWORD")
+        print("  SEED_ADMIN_PASSWORD, SEED_SALES_PASSWORD")
 
     except Exception as e:
         db.rollback()

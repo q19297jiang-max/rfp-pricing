@@ -49,3 +49,8 @@ backend/uploads/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Frontend env files (may contain API keys)
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local

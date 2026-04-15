@@ -85,8 +85,8 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-6 text-center text-sm text-gray-600">
-            Demo credentials: <span className="font-mono bg-gray-100 px-2 py-1 rounded-md border border-gray-200">admin / Admin123</span>
+          <div className="mt-6 text-center text-sm text-gray-500">
+            Contact your administrator for login credentials.
           </div>
         </div>
       </div>

@@ -33,17 +33,36 @@ def init_db():
 
 
 def _ensure_default_admin_credentials() -> None:
-    """Ensure the default admin account always exists with the expected password."""
+    """Ensure the default admin accounts exist on first boot.
+
+    Passwords are read from env vars ADMIN_DEFAULT_PASSWORD and
+    BANK_ADMIN_DEFAULT_PASSWORD.  If not set, a random password is generated
+    and printed to stdout once — the operator must capture it and store it
+    securely.  The password is NEVER hardcoded.
+    """
+    import os
+    import secrets
     from ..core.security import get_password_hash
     from ..models import RoleEnum, User
+
+    def _get_or_generate(env_var: str, username: str) -> str:
+        pwd = os.environ.get(env_var, "")
+        if not pwd:
+            pwd = secrets.token_urlsafe(16)
+            print(
+                f"\n⚠️  {env_var} not set. Generated one-time password for '{username}': {pwd}"
+                "\n   Set this env var to silence this message and persist the password.\n"
+            )
+        return pwd
+
+    admin_password = _get_or_generate("ADMIN_DEFAULT_PASSWORD", "admin")
+    bank_admin_password = _get_or_generate("BANK_ADMIN_DEFAULT_PASSWORD", "bank_admin")
 
     db = SessionLocal()
     try:
         admin_user = db.query(User).filter(User.username == "admin").first()
-        hashed_password = get_password_hash("Admin123")
-
         if admin_user:
-            admin_user.hashed_password = hashed_password
+            admin_user.hashed_password = get_password_hash(admin_password)
             admin_user.role = RoleEnum.ADMIN
             admin_user.is_active = True
             if not admin_user.email:
@@ -52,17 +71,15 @@ def _ensure_default_admin_credentials() -> None:
             admin_user = User(
                 username="admin",
                 email="admin@rfppricing.com",
-                hashed_password=hashed_password,
+                hashed_password=get_password_hash(admin_password),
                 role=RoleEnum.ADMIN,
                 is_active=True,
             )
             db.add(admin_user)
 
-        # Seed bank_admin: full-workflow demo account (can approve at all stages)
         bank_admin_user = db.query(User).filter(User.username == "bank_admin").first()
-        bank_admin_hash = get_password_hash("Admin123")
         if bank_admin_user:
-            bank_admin_user.hashed_password = bank_admin_hash
+            bank_admin_user.hashed_password = get_password_hash(bank_admin_password)
             bank_admin_user.role = RoleEnum.BANK_ADMIN
             bank_admin_user.is_active = True
             if not bank_admin_user.email:
@@ -71,7 +88,7 @@ def _ensure_default_admin_credentials() -> None:
             db.add(User(
                 username="bank_admin",
                 email="bank_admin@rfppricing.com",
-                hashed_password=bank_admin_hash,
+                hashed_password=get_password_hash(bank_admin_password),
                 role=RoleEnum.BANK_ADMIN,
                 is_active=True,
             ))

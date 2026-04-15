@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     # Redis (optional for dev)
     REDIS_URL: Optional[str] = None
 
-    # JWT
-    SECRET_KEY: str = "your-secret-key-change-in-production"
+    # JWT — must be set via SECRET_KEY env var; no insecure default
+    SECRET_KEY: str  # required — set in .env: SECRET_KEY=<openssl rand -hex 32>
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
 

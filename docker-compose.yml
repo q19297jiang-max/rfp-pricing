@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: rfp_pricing
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD env var is required}
     ports:
       - "5432:5432"
     volumes:
@@ -37,7 +37,7 @@ services:
       dockerfile: Dockerfile
     container_name: rfp_backend
     environment:
-      DATABASE_URL: postgresql://postgres:password@postgres:5432/rfp_pricing
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/rfp_pricing
       REDIS_URL: redis://redis:6379/0
       DEBUG: true
     ports:
